@@ -11,7 +11,6 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.entity.fakeplayer.FakePlayerEntity;
@@ -27,6 +26,7 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.GameMode;
 
 import java.util.ArrayList;
@@ -38,8 +38,6 @@ public class KillAura extends Module {
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgTiming    = settings.createGroup("Timing");
 
-    private int range = 3;
-    private int wallsRange = 3;
     private int maxTargets = 1;
 
     // 设置项
@@ -63,6 +61,15 @@ public class KillAura extends Module {
         .name("rotate")
         .description("How to rotate towards the target.")
         .defaultValue(RotationMode.None)
+        .build()
+    );
+
+    private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
+        .name("attack-range")
+        .description("Attack range (we think you shouldn't set this to 3.000, as it can cause GrimAC to report reach when turning too fast)")
+        .defaultValue(2.7)
+        .min(0)
+        .sliderMax(3)
         .build()
     );
 
@@ -102,9 +109,25 @@ public class KillAura extends Module {
     );
 
     private final Setting<Boolean> onlyOnLook = sgGeneral.add(new BoolSetting.Builder()
-        .name("only-on-look")
-        .description("Only attacks when looking directly at the entity (attack only, rotation still occurs in OnHit mode).")
+        .name("only-looking")
+        .description("Only attacks when looking directly at the entity.")
         .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> ignoreWallsOnLook = sgGeneral.add(new BoolSetting.Builder()
+        .name("ignore-walls")
+        .description("Should we check the blocks obstruction between the entities you're looking at?")
+        .defaultValue(false)
+        .visible(onlyOnLook::get)
+        .build()
+    );
+
+    private final Setting<Boolean> onlyOnFall = sgGeneral.add(new BoolSetting.Builder()
+        .name("rotate while falling")
+        .description("Do we only rotate when the fall height exceeds 1.5?")
+        .defaultValue(false)
+        .visible(() -> rotation.get() == RotationMode.Vanilla)
         .build()
     );
 
@@ -166,7 +189,7 @@ public class KillAura extends Module {
     public boolean attacking, swapped;
     public static int previousSlot;
 
-    private boolean onHitBusy = false;  // OnHit 旋转序列忙碌标志
+    private boolean onHitBusy = false;
 
     public KillAura() {
         super(Categories.Combat, "kill-aura", "Attacks specified entities around you.");
@@ -251,10 +274,14 @@ public class KillAura extends Module {
     private void handleRotations(Entity target) {
         switch (rotation.get()) {
             case Vanilla -> {
+                if (onlyOnFall.get() && !(mc.player.fallDistance > 1.5f)) {
+                    Rotations.stopLooking();
+                    return;
+                }
                 float smooth = MathHelper.clamp(rotationSpeed.get() / 10f, 0.1f, 1.0f);
                 Rotations.lookAt(target, smooth);
             }
-            case OnHit -> Rotations.stopLooking(); // 不持续跟踪，手动控制
+            case OnHit -> Rotations.stopLooking();
             case None -> Rotations.stopLooking();
         }
     }
@@ -282,16 +309,20 @@ public class KillAura extends Module {
 
     private void performAttacks() {
         if (rotation.get() == RotationMode.OnHit) {
-            // OnHit 模式：总是启动转头序列（不受 onlyOnLook 限制）
             if (!targets.isEmpty() && !onHitBusy) {
                 attack(targets.getFirst());
             }
         } else {
-            // Vanilla / None 模式
             if (onlyOnLook.get()) {
-                Entity looked = mc.targetedEntity;
-                if (looked != null && entityCheck(looked)) {
-                    attack(looked);
+                if (ignoreWallsOnLook.get()) {
+                    // 射线穿透方块检测
+                    Entity best = getBestLookTarget();
+                    if (best != null) attack(best);
+                } else {
+                    Entity looked = mc.targetedEntity;
+                    if (looked != null && entityCheck(looked)) {
+                        attack(looked);
+                    }
                 }
             } else {
                 for (Entity target : targets) {
@@ -301,49 +332,83 @@ public class KillAura extends Module {
         }
     }
 
+    private Entity getBestLookTarget() {
+        Vec3d start = mc.player.getCameraPosVec(1.0f);
+        Vec3d look = mc.player.getRotationVec(1.0f);
+        Vec3d end = start.add(look.multiply(3.0)); // 原版玩家触及距离
+        Entity best = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (Entity target : targets) {
+            if (!isValidTargetSimple(target)) continue;
+
+            Box box = target.getBoundingBox();
+            if (box.raycast(start, end).isPresent()) {
+                double distSq = start.squaredDistanceTo(target.getX(), target.getY(), target.getZ());
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    best = target;
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean isValidTargetSimple(Entity entity) {
+        if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
+        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
+
+        if (!entities.get().contains(entity.getType())) return false;
+
+        // 距离检查（忽略 wallsRange，仅用 range）
+        Box hitbox = entity.getBoundingBox();
+        if (!PlayerUtils.isWithin(
+            MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
+            MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
+            MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
+            range.get()
+        )) return false;
+
+        if (entity instanceof PlayerEntity player) {
+            if (player.isCreative()) return false;
+            if (!Friends.get().shouldAttack(player)) return false;
+            if (player instanceof FakePlayerEntity fakePlayer && fakePlayer.noHit) return false;
+        }
+        return true;
+    }
+
     private void attack(Entity target) {
-        if (preferCriticals.get() && !canCrit()) return;
+        if (preferCriticals.get() && !canCriticals()) return;
 
         if (rotation.get() == RotationMode.OnHit) {
-            // 防止旋转序列重入
             if (onHitBusy) return;
             onHitBusy = true;
 
-            // 记录原始视角
             float prevYaw   = mc.player.getYaw();
             float prevPitch = mc.player.getPitch();
 
-            // 计算目标角度
             double targetYaw   = Rotations.getYaw(target);
             double targetPitch = Rotations.getPitch(target);
 
-            // 映射旋转速度到时长 (speed 1→10 对应 200ms→20ms)
             long duration = Math.max(1, (11 - rotationSpeed.get()) * 20L);
 
-            // 平滑转向目标
             Rotations.rotate(targetYaw, targetPitch, 100, true, duration, overShoot.get(), () -> {
-                // 转向完成后，根据 onlyOnLook 决定是否攻击
-
-
                 mc.interactionManager.attackEntity(mc.player, target);
                 mc.player.swingHand(Hand.MAIN_HAND);
                 hitTimer = 0;
 
-
-                // 平滑转回原始视角（无论是否攻击）
                 Rotations.rotate(prevYaw, prevPitch, 100, true, duration, () -> {
                     onHitBusy = false;
                 });
             });
         } else {
-            // Vanilla / None 模式：直接攻击
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);
             hitTimer = 0;
         }
     }
 
-    private boolean canCrit() {
+    private boolean canCriticals() {
         return mc.player.isOnGround() || mc.player.getVelocity().y < 0;
     }
 
@@ -356,11 +421,11 @@ public class KillAura extends Module {
             MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
             MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
             MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
-            range
+            range.get()
         )) return false;
 
         if (!entities.get().contains(entity.getType())) return false;
-        if (!PlayerUtils.canSeeEntity(entity) && !PlayerUtils.isWithin(entity, wallsRange)) return false;
+        if (!PlayerUtils.canSeeEntity(entity) && !PlayerUtils.isWithin(entity, range.get())) return false;
         if (entity instanceof PlayerEntity player) {
             if (player.isCreative()) return false;
             if (!Friends.get().shouldAttack(player)) return false;

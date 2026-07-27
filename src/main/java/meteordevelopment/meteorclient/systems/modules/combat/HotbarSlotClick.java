@@ -26,6 +26,13 @@ public class HotbarSlotClick extends Module {
         .build()
     );
 
+    private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
+        .name("swap-back")
+        .description("Return to original slot after use.")
+        .defaultValue(true)
+        .build()
+    );
+
     private boolean hasExecuted = false;
 
     public HotbarSlotClick() {
@@ -52,7 +59,7 @@ public class HotbarSlotClick extends Module {
         int startSlot = mc.player.getInventory().getSelectedSlot();
         int targetSlot = armorSlot.get() - 1; // Convert to 0-based index
 
-        // Switch to armor slot
+        // Switch to target slot
         mc.player.getInventory().setSelectedSlot(targetSlot);
 
         // Right click to equip/use item
@@ -63,7 +70,10 @@ public class HotbarSlotClick extends Module {
             Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
             mc.execute(() -> {
                 mc.options.useKey.setPressed(false);
-                mc.player.getInventory().setSelectedSlot(startSlot);
+                // If swapBack is enabled, return to original slot
+                if (swapBack.get()) {
+                    mc.player.getInventory().setSelectedSlot(startSlot);
+                }
             });
         }).start();
     }

@@ -75,6 +75,14 @@ public class NoFall extends Module {
         .build()
     );
 
+    private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
+        .name("swap-back")
+        .description("Return to the original hotbar slot after the operation.")
+        .visible(() -> mode.get() == Mode.Vanilla)
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> pauseOnMace = sgGeneral.add(new BoolSetting.Builder()
         .name("pause-on-mace")
         .visible(() -> mode.get() == Mode.Packet)
@@ -149,7 +157,9 @@ public class NoFall extends Module {
                 (vanillaState == VanillaState.EXECUTING && mc.player.isOnGround())) {
 
                 if (vanillaState == VanillaState.AIMING && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    if (swapBack.get()) {
+                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    }
                 }
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
@@ -206,7 +216,9 @@ public class NoFall extends Module {
             // AIMING
             else if (vanillaState == VanillaState.AIMING) {
                 if (mc.player.isOnGround() || mc.player.fallDistance <= 1.5f) {
-                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    }
                     vanillaState = VanillaState.IDLE;
                     vanillaTargetPos = null;
                     aimingReady = false;
@@ -242,7 +254,6 @@ public class NoFall extends Module {
         BlockPos playerPos = mc.player.getBlockPos();
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
-        // 使用 getX/Y/Z 构建 Vec3d 避免 API 缺失
         Vec3d playerVec = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
 
         for (int dx = -WATER_SEARCH_RADIUS; dx <= WATER_SEARCH_RADIUS; dx++) {
@@ -269,9 +280,11 @@ public class NoFall extends Module {
         // 动态查找最近水源
         BlockPos currentWater = findNearestWater();
 
-        // 找不到水源，放弃收水，直接转回视角
+        // 找不到水源，放弃收水，直接转回视角，并根据swapBack决定是否恢复槽位
         if (currentWater == null) {
-            mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+            if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+                mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+            }
             Rotations.rotate(vanillaOriginalYaw, vanillaOriginalPitch, (int) rotationSpeed.get().longValue(), false, duration, null);
             vanillaState = VanillaState.DONE;
             vanillaTargetPos = null;
@@ -291,7 +304,10 @@ public class NoFall extends Module {
                     try { Thread.sleep(50); } catch (InterruptedException ignored) {}
                     mc.options.useKey.setPressed(false);
 
-                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    // 恢复原始槽位（受swapBack控制）
+                    if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    }
                     Rotations.rotate(vanillaOriginalYaw, vanillaOriginalPitch, (int) rotationSpeed.get().longValue(), false, duration, null);
                     vanillaState = VanillaState.DONE;
                     vanillaTargetPos = null;

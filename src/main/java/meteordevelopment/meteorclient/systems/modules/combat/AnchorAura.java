@@ -11,7 +11,6 @@ import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.entity.DamageUtils;
 import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
@@ -21,7 +20,6 @@ import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.meteorclient.utils.world.BlockIterator;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
@@ -31,419 +29,438 @@ import net.minecraft.item.Items;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
 public class AnchorAura extends Module {
-    private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgPlace = settings.createGroup("Place");
-    private final SettingGroup sgBreak = settings.createGroup("Break");
-    private final SettingGroup sgPause = settings.createGroup("Pause");
+    private final SettingGroup sgTarget = settings.createGroup("Target");
+    private final SettingGroup sgDamage = settings.createGroup("Damage");
+    private final SettingGroup sgAction = settings.createGroup("Action");
+    private final SettingGroup sgTiming = settings.createGroup("Timing");
     private final SettingGroup sgRender = settings.createGroup("Render");
 
-    // General
-
-    private final Setting<Double> targetRange = sgGeneral.add(new DoubleSetting.Builder()
-        .name("target-range")
-        .description("Range in which to target players.")
-        .defaultValue(10)
-        .min(0)
-        .sliderMax(16)
-        .build()
+    // 目标
+    private final Setting<Double> targetRange = sgTarget.add(new DoubleSetting.Builder()
+        .name("target-range").description("Range to search for targets.").defaultValue(10).min(0).sliderMax(16).build()
+    );
+    private final Setting<SortPriority> targetPriority = sgTarget.add(new EnumSetting.Builder<SortPriority>()
+        .name("target-priority").description("How to select the player to target.").defaultValue(SortPriority.ClosestAngle).build()
     );
 
-    private final Setting<SortPriority> targetPriority = sgGeneral.add(new EnumSetting.Builder<SortPriority>()
-        .name("target-priority")
-        .description("How to select the player to target.")
-        .defaultValue(SortPriority.LowestHealth)
-        .build()
+    // 伤害
+    private final Setting<Double> minDamage = sgDamage.add(new DoubleSetting.Builder()
+        .name("min-damage").description("Minimum damage to inflict on the target.").defaultValue(8).min(0).sliderMax(36).build()
+    );
+    private final Setting<Double> maxSelfDamage = sgDamage.add(new DoubleSetting.Builder()
+        .name("max-self-damage").description("Maximum damage to take yourself.").defaultValue(8).min(0).sliderMax(36).build()
     );
 
-    private final Setting<Double> minDamage = sgGeneral.add(new DoubleSetting.Builder()
-        .name("min-damage")
-        .description("The minimum damage to inflict on your target.")
-        .defaultValue(7)
-        .min(0)
-        .sliderMax(36)
-        .build()
+    // 行动
+    private final Setting<Double> placeRange = sgAction.add(new DoubleSetting.Builder()
+        .name("place-range").description("Maximum distance to place/break anchors.").defaultValue(4.5).min(1).sliderMax(6).build()
+    );
+    private final Setting<Integer> rotationSpeed = sgAction.add(new IntSetting.Builder()
+        .name("rotation-speed").description("Rotation smoothness (higher = faster).").defaultValue(3).min(1).sliderMax(10).build()
+    );
+    private final Setting<Boolean> swapback = sgAction.add(new BoolSetting.Builder()
+        .name("swapback").description("Swap back to original slot after each item use.").defaultValue(true).build()
     );
 
-    private final Setting<Double> maxSelfDamage = sgGeneral.add(new DoubleSetting.Builder()
-        .name("max-self-damage")
-        .description("The maximum damage to inflict on yourself.")
-        .defaultValue(7)
-        .min(0)
-        .sliderMax(36)
-        .build()
+    // 时机
+    private final Setting<Integer> placeDelay = sgTiming.add(new IntSetting.Builder()
+        .name("place-delay").description("Delay between placing anchors (ticks).").defaultValue(2).range(0, 10).build()
+    );
+    private final Setting<Integer> chargeDelay = sgTiming.add(new IntSetting.Builder()
+        .name("charge-delay").description("Delay between charging anchors (ticks).").defaultValue(1).range(0, 10).build()
+    );
+    private final Setting<Integer> breakDelay = sgTiming.add(new IntSetting.Builder()
+        .name("break-delay").description("Delay between breaking anchors (ticks).").defaultValue(1).range(0, 10).build()
+    );
+    private final Setting<Integer> resetDelay = sgTiming.add(new IntSetting.Builder()
+        .name("reset-delay").description("Delay before searching for a new position after a cycle (ticks).").defaultValue(5).range(0, 20).build()
     );
 
-    private final Setting<Boolean> antiSuicide = sgGeneral.add(new BoolSetting.Builder()
-        .name("anti-suicide")
-        .description("Will not place and break anchors if they will kill you.")
-        .defaultValue(true)
-        .build()
-    );
+    // 渲染
+    private final Setting<Boolean> render = sgRender.add(new BoolSetting.Builder().name("render").defaultValue(true).build());
+    private final Setting<ShapeMode> shapeMode = sgRender.add(new EnumSetting.Builder<ShapeMode>().name("shape-mode").defaultValue(ShapeMode.Both).visible(render::get).build());
+    private final Setting<SettingColor> sideColor = sgRender.add(new ColorSetting.Builder().name("side-color").defaultValue(new SettingColor(15, 255, 211, 41)).visible(() -> render.get() && shapeMode.get().sides()).build());
+    private final Setting<SettingColor> lineColor = sgRender.add(new ColorSetting.Builder().name("line-color").defaultValue(new SettingColor(15, 255, 211)).visible(() -> render.get() && shapeMode.get().lines()).build());
 
-    private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
-        .name("swap-back")
-        .description("Switches to your previous slot after using anchors.")
-        .defaultValue(true)
-        .build()
-    );
+    // 状态机
+    private enum State {
+        IDLE, PLACE_ANCHOR, CHARGE_ANCHOR, BREAK_ANCHOR, RESET
+    }
 
-    private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
-        .name("rotate")
-        .description("Rotates server-side towards the anchors being placed/broken.")
-        .defaultValue(true)
-        .build()
-    );
-
-    // Place
-
-    private final Setting<Boolean> place = sgPlace.add(new BoolSetting.Builder()
-        .name("place")
-        .description("Allows Anchor Aura to place anchors.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Integer> placeDelay = sgPlace.add(new IntSetting.Builder()
-        .name("place-delay")
-        .description("The tick delay between placing anchors.")
-        .defaultValue(5)
-        .range(0, 10)
-        .visible(place::get)
-        .build()
-    );
-
-    private final Setting<Double> placeRange = sgPlace.add(new DoubleSetting.Builder()
-        .name("place-range")
-        .description("The range at which anchors can be placed.")
-        .defaultValue(4)
-        .range(0, 6)
-        .visible(place::get)
-        .build()
-    );
-
-    private final Setting<Double> placeWallsRange = sgPlace.add(new DoubleSetting.Builder()
-        .name("walls-range")
-        .description("Range in which to place anchors when behind blocks.")
-        .defaultValue(4)
-        .range(0, 6)
-        .visible(place::get)
-        .build()
-    );
-
-    private final Setting<Boolean> airPlace = sgPlace.add(new BoolSetting.Builder()
-        .name("air-place")
-        .description("Allows Anchor Aura to place anchors in the air.")
-        .defaultValue(true)
-        .visible(place::get)
-        .build()
-    );
-
-    // Break
-
-    private final Setting<Integer> chargeDelay = sgBreak.add(new IntSetting.Builder()
-        .name("charge-delay")
-        .description("The tick delay it takes to charge anchors.")
-        .defaultValue(1)
-        .range(0, 10)
-        .build()
-    );
-
-    private final Setting<Integer> breakDelay = sgBreak.add(new IntSetting.Builder()
-        .name("break-delay")
-        .description("The tick delay it takes to break anchors.")
-        .defaultValue(1)
-        .range(0, 10)
-        .build()
-    );
-
-    private final Setting<Double> breakRange = sgBreak.add(new DoubleSetting.Builder()
-        .name("break-range")
-        .description("Range in which to break anchors.")
-        .defaultValue(4.5)
-        .min(0)
-        .sliderMax(6)
-        .build()
-    );
-
-    private final Setting<Double> breakWallsRange = sgBreak.add(new DoubleSetting.Builder()
-        .name("walls-range")
-        .description("Range in which to break anchors when behind blocks.")
-        .defaultValue(4.5)
-        .min(0)
-        .sliderMax(6)
-        .build()
-    );
-
-    // Pause
-
-    private final Setting<Boolean> pauseOnUse = sgPause.add(new BoolSetting.Builder()
-        .name("pause-on-use")
-        .description("Pauses while using an item.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Boolean> pauseOnMine = sgPause.add(new BoolSetting.Builder()
-        .name("pause-on-mine")
-        .description("Pauses while mining blocks.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Boolean> pauseOnCA = sgPause.add(new BoolSetting.Builder()
-        .name("pause-on-CA")
-        .description("Pauses while Crystal Aura is placing.")
-        .defaultValue(true)
-        .build()
-    );
-
-    // Render
-
-    private final Setting<Boolean> swing = sgRender.add(new BoolSetting.Builder()
-        .name("swing")
-        .description("Whether to swing your hand client-side.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Boolean> render = sgRender.add(new BoolSetting.Builder()
-        .name("render")
-        .description("Renders the block where it is placing an anchor.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<ShapeMode> shapeMode = sgRender.add(new EnumSetting.Builder<ShapeMode>()
-        .name("shape-mode")
-        .description("How the shapes are rendered.")
-        .defaultValue(ShapeMode.Both)
-        .visible(render::get)
-        .build()
-    );
-
-    private final Setting<SettingColor> sideColor = sgRender.add(new ColorSetting.Builder()
-        .name("side-color")
-        .description("The side color for positions to be placed.")
-        .defaultValue(new SettingColor(15, 255, 211, 41))
-        .visible(() -> render.get() && shapeMode.get().sides())
-        .build()
-    );
-
-    private final Setting<SettingColor> lineColor = sgRender.add(new ColorSetting.Builder()
-        .name("line-color")
-        .description("The line color for positions to be placed.")
-        .defaultValue(new SettingColor(15, 255, 211))
-        .visible(() -> render.get() && shapeMode.get().lines())
-        .build()
-    );
-
-    private double bestPlaceDamage;
-    private final BlockPos.Mutable bestPlacePos = new BlockPos.Mutable();
-
-    private double bestBreakDamage;
-    private final BlockPos.Mutable bestBreakPos = new BlockPos.Mutable();
-
-    private BlockPos renderBlockPos;
-    private int placeDelayLeft, chargeDelayLeft, breakDelayLeft;
+    private State state = State.IDLE;
     private PlayerEntity target;
+    private int placeTimer, chargeTimer, breakTimer, resetTimer;
+    private int retryTimer;
+    private BlockPos currentPos;
+    private BlockPos supportPos;
+    private Direction placeFace;
+    private Vec3d aimPoint;
+    private boolean placingNew;
 
     public AnchorAura() {
-        super(Categories.Combat, "anchor-aura", "Automatically places and breaks Respawn Anchors to harm entities.");
+        super(Categories.Combat, "anchor-aura", "Automatically places and explodes Respawn Anchors.");
     }
 
     @Override
     public void onActivate() {
-        renderBlockPos = null;
-        placeDelayLeft = placeDelay.get();
-        chargeDelayLeft = 0;
-        breakDelayLeft = 0;
-        target = null;
+        reset();
     }
 
     @Override
     public void onDeactivate() {
-        renderBlockPos = null;
+        Rotations.stopLooking();
+        reset();
+    }
+
+    private void reset() {
+        target = null;
+        state = State.IDLE;
+        placeTimer = chargeTimer = breakTimer = resetTimer = 0;
+        retryTimer = 5;
+        currentPos = null;
+        supportPos = null;
+        placeFace = null;
+        aimPoint = null;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.world.getRegistryKey() == World.NETHER) {
-            error("You can't blow up respawn anchors in this dimension, disabling.");
+            error("Cannot use anchors in the Nether, disabling.");
             toggle();
             return;
         }
 
-        // Pause
-        if (shouldPause()) {
-            renderBlockPos = null;
+        if (mc.player.isUsingItem() || mc.interactionManager.isBreakingBlock()) {
+            Rotations.stopLooking();
             return;
         }
 
-        // Find a target
-        if (TargetUtils.isBadTarget(target, targetRange.get())) {
-            renderBlockPos = null;
-            target = TargetUtils.getPlayerTarget(targetRange.get(), targetPriority.get());
-            if (TargetUtils.isBadTarget(target, targetRange.get())) return;
-        }
-
-        doAnchorAura();
-    }
-
-    private void doAnchorAura() {
-        bestPlaceDamage = 0;
-        bestBreakDamage = 0;
-
-        // Find best positions to place new anchors or break existing anchors
-        int iteratorRange = (int) Math.ceil(Math.max(placeRange.get(), breakRange.get()));
-        BlockIterator.register(iteratorRange, iteratorRange, (blockPos, blockState) -> {
-            boolean isPlacing = blockState.getBlock() != Blocks.RESPAWN_ANCHOR;
-
-            // Check raycast and range
-            double baseRange = isPlacing ? placeRange.get() : breakRange.get();
-            double wallsRange = isPlacing ? placeWallsRange.get() : breakWallsRange.get();
-            if (isOutOfRange(blockPos, baseRange, wallsRange)) return;
-
-            // Check placement requirements
-            if (isPlacing) {
-                if (!BlockUtils.canPlace(blockPos)) return;
-
-                if (!airPlace.get() && isAirPlace(blockPos)) return;
-            }
-
-            float bestDamage = isPlacing ? (float) bestPlaceDamage : (float) bestBreakDamage;
-            float selfDamage = DamageUtils.anchorDamage(mc.player, blockPos.toCenterPos());
-            float targetDamage = DamageUtils.anchorDamage(target, blockPos.toCenterPos());
-
-            // Is the anchor optimal?
-            if (targetDamage >= minDamage.get() && targetDamage > bestDamage
-                && (!antiSuicide.get() || selfDamage <= maxSelfDamage.get())
-                && (!antiSuicide.get() || PlayerUtils.getTotalHealth() - selfDamage > 0)) {
-
-                if (isPlacing) {
-                    bestPlaceDamage = targetDamage;
-                    bestPlacePos.set(blockPos);
+        switch (state) {
+            case IDLE -> {
+                target = TargetUtils.getPlayerTarget(targetRange.get(), targetPriority.get());
+                if (target == null) {
+                    Rotations.stopLooking();
+                    return;
+                }
+                if (findAndPrepareAction()) {
+                    float smooth = rotationSpeed.get() / 10f;
+                    Rotations.lookAt(aimPoint, smooth);
+                    retryTimer = 5;
+                    if (placingNew) {
+                        state = State.PLACE_ANCHOR;
+                        placeTimer = placeDelay.get();
+                    } else {
+                        BlockState blockState = mc.world.getBlockState(currentPos);
+                        if (blockState.getBlock() == Blocks.RESPAWN_ANCHOR) {
+                            int charges = blockState.get(Properties.CHARGES);
+                            state = charges == 0 ? State.CHARGE_ANCHOR : State.BREAK_ANCHOR;
+                            chargeTimer = chargeDelay.get();
+                            breakTimer = breakDelay.get();
+                        } else {
+                            enterReset();
+                        }
+                    }
                 } else {
-                    bestBreakDamage = targetDamage;
-                    bestBreakPos.set(blockPos);
+                    Rotations.stopLooking();
+                    state = State.RESET;
+                    resetTimer = resetDelay.get();
                 }
             }
-        });
+            case PLACE_ANCHOR -> {
+                if (placeTimer > 0) { placeTimer--; return; }
 
-        BlockIterator.after(() -> {
-            renderBlockPos = null;
+                BlockState currentState = mc.world.getBlockState(currentPos);
+                if (!currentState.isReplaceable() || !mc.world.getOtherEntities(null, new Box(currentPos)).isEmpty()) {
+                    enterReset();
+                    return;
+                }
 
-            FindItemResult anchor = InvUtils.findInHotbar(Items.RESPAWN_ANCHOR);
-            FindItemResult glowStone = InvUtils.findInHotbar(Items.GLOWSTONE);
+                if (!isCrosshairOnSupportFace()) {
+                    if (retryTimer > 0) { retryTimer--; return; }
+                    else { enterReset(); return; }
+                }
+                FindItemResult anchor = InvUtils.findInHotbar(Items.RESPAWN_ANCHOR);
+                if (!anchor.found()) { enterReset(); return; }
+                int slot = anchor.slot();
+                if (slot < 0 || slot > 8) { enterReset(); return; }
 
-            if (bestBreakDamage > 0) {
-                doBreak(glowStone);
-            } else if (bestPlaceDamage > 0 && place.get() && anchor.found() && glowStone.found()) {
-                doPlace(anchor);
+                Rotations.stopLooking();
+                int prevSlot = mc.player.getInventory().getSelectedSlot();
+                mc.player.getInventory().setSelectedSlot(slot);
+                BlockUtils.place(currentPos, anchor, false, 50, true, false, false);
+                if (swapback.get()) {
+                    new Thread(() -> {
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                        mc.execute(() -> mc.player.getInventory().setSelectedSlot(prevSlot));
+                    }).start();
+                }
+                if (mc.world.getBlockState(currentPos).getBlock() == Blocks.RESPAWN_ANCHOR) {
+                    state = State.CHARGE_ANCHOR;
+                    chargeTimer = chargeDelay.get();
+                    Rotations.lookAt(aimPoint, rotationSpeed.get() / 10f);
+                    retryTimer = 3;
+                } else {
+                    enterReset();
+                }
             }
-        });
-    }
+            case CHARGE_ANCHOR -> {
+                if (chargeTimer > 0) { chargeTimer--; return; }
+                BlockState currentState = mc.world.getBlockState(currentPos);
+                if (currentState.getBlock() != Blocks.RESPAWN_ANCHOR || currentState.get(Properties.CHARGES) > 0 ||
+                    !mc.world.getOtherEntities(null, new Box(currentPos)).isEmpty()) {
+                    enterReset();
+                    return;
+                }
+                if (!isCrosshairOnAnchor()) {
+                    if (retryTimer > 0) { retryTimer--; return; }
+                    else { enterReset(); return; }
+                }
+                FindItemResult glow = InvUtils.findInHotbar(Items.GLOWSTONE);
+                if (!glow.found()) { enterReset(); return; }
+                int slot = glow.slot();
+                if (slot < 0 || slot > 8) { enterReset(); return; }
 
-    private void doPlace(FindItemResult anchor) {
-        // Set render info
-        renderBlockPos = bestPlacePos;
+                Rotations.stopLooking();
+                int prevSlot = mc.player.getInventory().getSelectedSlot();
+                mc.player.getInventory().setSelectedSlot(slot);
+                BlockUtils.interact(new BlockHitResult(currentPos.toCenterPos(), BlockUtils.getDirection(currentPos), currentPos, true), Hand.MAIN_HAND, true);
+                if (swapback.get()) {
+                    new Thread(() -> {
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                        mc.execute(() -> mc.player.getInventory().setSelectedSlot(prevSlot));
+                    }).start();
+                }
+                currentState = mc.world.getBlockState(currentPos);
+                if (currentState.getBlock() == Blocks.RESPAWN_ANCHOR && currentState.get(Properties.CHARGES) > 0) {
+                    state = State.BREAK_ANCHOR;
+                    breakTimer = breakDelay.get();
+                    Rotations.lookAt(aimPoint, rotationSpeed.get() / 10f);
+                    retryTimer = 3;
+                } else {
+                    enterReset();
+                }
+            }
+            case BREAK_ANCHOR -> {
+                if (breakTimer > 0) { breakTimer--; return; }
+                BlockState currentState = mc.world.getBlockState(currentPos);
+                if (currentState.getBlock() != Blocks.RESPAWN_ANCHOR ||
+                    !mc.world.getOtherEntities(null, new Box(currentPos)).isEmpty()) {
+                    enterReset();
+                    return;
+                }
+                if (!isCrosshairOnAnchor()) {
+                    if (retryTimer > 0) { retryTimer--; return; }
+                    else { enterReset(); return; }
+                }
+                FindItemResult detonator = InvUtils.findInHotbar(item -> item.getItem() == Items.RESPAWN_ANCHOR);
+                if (!detonator.found()) detonator = InvUtils.findInHotbar(item -> !item.getItem().equals(Items.GLOWSTONE));
+                int useSlot;
+                if (detonator.found()) {
+                    useSlot = detonator.slot();
+                } else {
+                    if (mc.player.getMainHandStack().getItem() == Items.GLOWSTONE) {
+                        enterReset();
+                        return;
+                    }
+                    useSlot = mc.player.getInventory().getSelectedSlot();
+                }
+                if (useSlot < 0 || useSlot > 8) { enterReset(); return; }
 
-        if (placeDelayLeft++ < placeDelay.get()) return;
-
-        // Place anchor!
-        BlockUtils.place(bestPlacePos, anchor, rotate.get(), 50, swing.get(), false, swapBack.get());
-
-        placeDelayLeft = 0;
-    }
-
-    private void doBreak(FindItemResult glowStone) {
-        // Set render info
-        renderBlockPos = bestBreakPos;
-
-        if (rotate.get()) {
-            Rotations.rotate(Rotations.getYaw(bestBreakPos), Rotations.getPitch(bestBreakPos), 40, () -> doInteract(glowStone));
-        } else {
-            doInteract(glowStone);
+                Rotations.stopLooking();
+                int prevSlot = mc.player.getInventory().getSelectedSlot();
+                if (detonator.found()) mc.player.getInventory().setSelectedSlot(useSlot);
+                BlockUtils.interact(new BlockHitResult(currentPos.toCenterPos(), BlockUtils.getDirection(currentPos), currentPos, true), Hand.MAIN_HAND, true);
+                if (swapback.get() && detonator.found()) {
+                    new Thread(() -> {
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                        mc.execute(() -> mc.player.getInventory().setSelectedSlot(prevSlot));
+                    }).start();
+                }
+                enterReset();
+            }
+            case RESET -> {
+                if (resetTimer > 0) { resetTimer--; return; }
+                state = State.IDLE;
+            }
         }
     }
 
-    private void doInteract(FindItemResult glowStone) {
-        BlockState blockState = mc.world.getBlockState(bestBreakPos);
-        if (blockState.getBlock() != Blocks.RESPAWN_ANCHOR) return;
-
-        Vec3d center = bestBreakPos.toCenterPos();
-        int charges = blockState.get(Properties.CHARGES);
-
-        // Charge the anchor
-        if (charges == 0 && chargeDelayLeft++ >= chargeDelay.get()) {
-            if (!glowStone.found()) return;
-
-            InvUtils.swap(glowStone.slot(), swapBack.get());
-            BlockUtils.interact(new BlockHitResult(center, BlockUtils.getDirection(bestBreakPos), bestBreakPos, true), Hand.MAIN_HAND, swing.get());
-            chargeDelayLeft = 0;
-            charges++;
+    private boolean isCrosshairOnSupportFace() {
+        if (supportPos == null || placeFace == null) return false;
+        if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            return hit.getBlockPos().equals(supportPos) && hit.getSide() == placeFace;
         }
-
-        // Explode the anchor when charged
-        if (charges > 0 && breakDelayLeft++ >= breakDelay.get()) {
-            FindItemResult fir = InvUtils.findInHotbar(item -> !item.getItem().equals(Items.GLOWSTONE));
-            if (!fir.found()) return;
-
-            InvUtils.swap(fir.slot(), swapBack.get());
-            BlockUtils.interact(new BlockHitResult(center, BlockUtils.getDirection(bestBreakPos), bestBreakPos, true), Hand.MAIN_HAND, swing.get());
-            breakDelayLeft = 0;
-
-            // Instantly break the anchor on client, stops invalid block placements
-            mc.world.setBlockState(bestBreakPos, mc.world.getFluidState(bestBreakPos).getBlockState(), 0);
-        }
-
-        if (swapBack.get()) InvUtils.swapBack();
-    }
-
-    private boolean isOutOfRange(BlockPos blockPos, double baseRange, double wallsRange) {
-        Vec3d pos = blockPos.toCenterPos();
-        if (!PlayerUtils.isWithin(pos, baseRange)) return true;
-
-        RaycastContext raycastContext = new RaycastContext(mc.player.getEyePos(), pos, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
-        BlockHitResult result = mc.world.raycast(raycastContext);
-        if (result == null || !result.getBlockPos().equals(blockPos))
-            return !PlayerUtils.isWithin(pos, wallsRange);
-
         return false;
     }
 
-    private boolean isAirPlace(BlockPos blockPos) {
-        for (Direction direction : Direction.values()) {
-            if (!mc.world.getBlockState(blockPos.offset(direction)).isReplaceable()) return false;
+    private boolean isCrosshairOnAnchor() {
+        if (currentPos == null) return false;
+        if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+            return hit.getBlockPos().equals(currentPos);
         }
-
-        return true;
+        return false;
     }
 
-    private boolean shouldPause() {
-        if (pauseOnUse.get() && mc.player.isUsingItem()) return true;
+    private void enterReset() {
+        state = State.RESET;
+        resetTimer = resetDelay.get();
+        Rotations.stopLooking();
+    }
 
-        if (pauseOnMine.get() && mc.interactionManager.isBreakingBlock()) return true;
+    private boolean findAndPrepareAction() {
+        FindItemResult anchor = InvUtils.findInHotbar(Items.RESPAWN_ANCHOR);
+        FindItemResult glowStone = InvUtils.findInHotbar(Items.GLOWSTONE);
+        if (!anchor.found() || !glowStone.found()) return false;
 
-        CrystalAura CA = Modules.get().get(CrystalAura.class);
-        return pauseOnCA.get() && CA.isActive() && CA.kaTimer > 0;
+        double playerHealth = PlayerUtils.getTotalHealth();
+
+        PlaceInfo bestPlaceInfo = null;
+        double bestPlaceDmg = 0;
+        BlockPos bestBreak = null;
+        double bestBreakDmg = 0;
+        Vec3d breakAim = null;
+
+        int range = (int) Math.ceil(placeRange.get());
+        BlockPos playerPos = mc.player.getBlockPos();
+
+        for (int dx = -range; dx <= range; dx++) {
+            for (int dy = -range; dy <= range; dy++) {
+                for (int dz = -range; dz <= range; dz++) {
+                    BlockPos pos = playerPos.add(dx, dy, dz);
+                    double dist = Math.sqrt(mc.player.squaredDistanceTo(pos.toCenterPos()));
+                    if (dist > placeRange.get()) continue;
+
+                    BlockState state = mc.world.getBlockState(pos);
+                    boolean placing = state.getBlock() != Blocks.RESPAWN_ANCHOR;
+
+                    if (placing) {
+                        if (!state.isReplaceable()) continue;
+                        if (!mc.world.getOtherEntities(null, new Box(pos)).isEmpty()) continue;
+                        PlaceInfo info = getPlaceInfo(pos);
+                        if (info == null) continue;
+                        float selfDmg = DamageUtils.anchorDamage(mc.player, pos.toCenterPos());
+                        float targetDmg = DamageUtils.anchorDamage(target, pos.toCenterPos());
+                        // 反自杀：若自伤超过当前血量，放弃该位置
+                        if (targetDmg < minDamage.get() || selfDmg > maxSelfDamage.get() || selfDmg >= playerHealth) continue;
+                        if (targetDmg > bestPlaceDmg) {
+                            bestPlaceDmg = targetDmg;
+                            bestPlaceInfo = info;
+                        }
+                    } else {
+                        Vec3d aim = getBlockAimPoint(pos);
+                        if (aim == null) continue;
+                        float selfDmg = DamageUtils.anchorDamage(mc.player, pos.toCenterPos());
+                        float targetDmg = DamageUtils.anchorDamage(target, pos.toCenterPos());
+                        if (targetDmg < minDamage.get() || selfDmg > maxSelfDamage.get() || selfDmg >= playerHealth) continue;
+                        if (targetDmg > bestBreakDmg) {
+                            bestBreakDmg = targetDmg;
+                            bestBreak = pos;
+                            breakAim = aim;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (bestBreak != null) {
+            currentPos = bestBreak;
+            aimPoint = breakAim;
+            placingNew = false;
+            supportPos = null;
+            placeFace = null;
+            return true;
+        } else if (bestPlaceInfo != null) {
+            currentPos = bestPlaceInfo.anchorPos;
+            aimPoint = bestPlaceInfo.aim;
+            supportPos = bestPlaceInfo.support;
+            placeFace = bestPlaceInfo.face;
+            placingNew = true;
+            return true;
+        }
+        return false;
+    }
+
+    private PlaceInfo getPlaceInfo(BlockPos anchorPos) {
+        Vec3d eye = mc.player.getEyePos();
+        double range = placeRange.get();
+
+        PlaceInfo best = null;
+        double bestDist = Double.MAX_VALUE;
+
+        for (Direction dir : Direction.values()) {
+            BlockPos support = anchorPos.offset(dir.getOpposite());
+            BlockState supportState = mc.world.getBlockState(support);
+            if (!supportState.isSolidBlock(mc.world, support)) continue;
+
+            Vec3d faceCenter = Rotations.getFaceCenter(support, dir);
+            Vec3d toPlayer = eye.subtract(Vec3d.ofCenter(support)).normalize();
+            Vec3d normal = Vec3d.of(dir.getVector());
+            if (normal.dotProduct(toPlayer) <= 0) continue;
+
+            double d = eye.distanceTo(faceCenter);
+            if (d <= range && d < bestDist) {
+                bestDist = d;
+                best = new PlaceInfo(anchorPos, support, dir, faceCenter);
+            }
+        }
+        return best;
+    }
+
+    private Vec3d getBlockAimPoint(BlockPos pos) {
+        Vec3d eye = mc.player.getEyePos();
+        double range = placeRange.get();
+
+        List<Direction> validFaces = new ArrayList<>();
+        for (Direction dir : Direction.values()) {
+            BlockPos neighbor = pos.offset(dir);
+            BlockState neighborState = mc.world.getBlockState(neighbor);
+            if (neighborState.isSolidBlock(mc.world, neighbor) || !neighborState.isReplaceable()) continue;
+            Vec3d normal = Vec3d.of(dir.getVector());
+            Vec3d toPlayer = eye.subtract(Vec3d.ofCenter(pos)).normalize();
+            if (normal.dotProduct(toPlayer) <= 0) continue;
+            validFaces.add(dir);
+        }
+        validFaces.sort(Comparator.comparingDouble(face -> eye.distanceTo(Rotations.getFaceCenter(pos, face))));
+
+        for (Direction face : validFaces) {
+            Vec3d center = Rotations.getFaceCenter(pos, face);
+            if (eye.distanceTo(center) <= range) return center;
+        }
+        return null;
+    }
+
+    private static class PlaceInfo {
+        final BlockPos anchorPos, support;
+        final Direction face;
+        final Vec3d aim;
+        PlaceInfo(BlockPos anchorPos, BlockPos support, Direction face, Vec3d aim) {
+            this.anchorPos = anchorPos;
+            this.support = support;
+            this.face = face;
+            this.aim = aim;
+        }
     }
 
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (!render.get() || renderBlockPos == null) return;
-
-        event.renderer.box(renderBlockPos, sideColor.get(), lineColor.get(), shapeMode.get(), 0);
+        if (!render.get() || currentPos == null) return;
+        event.renderer.box(currentPos, sideColor.get(), lineColor.get(), shapeMode.get(), 0);
     }
 
     @Override
     public String getInfoString() {
-        return EntityUtils.getName(target);
+        return target != null ? EntityUtils.getName(target) : null;
     }
 }

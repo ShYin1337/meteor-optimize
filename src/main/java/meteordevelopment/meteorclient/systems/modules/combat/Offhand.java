@@ -244,10 +244,6 @@ public class Offhand extends Module {
         isClicking = mc.currentScreen == null
             && !Modules.get().get(AutoTotem.class).isLocked()
             && !usableItem() && !mc.player.isUsingItem()
-            && !mc.options.forwardKey.isPressed()
-            && !mc.options.backKey.isPressed()
-            && !mc.options.leftKey.isPressed()
-            && !mc.options.rightKey.isPressed()
             && event.action == KeyAction.Press
             && event.button() == GLFW_MOUSE_BUTTON_RIGHT;
     }
