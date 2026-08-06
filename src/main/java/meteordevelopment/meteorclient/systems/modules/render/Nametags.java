@@ -14,6 +14,7 @@ import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.renderer.text.TextRenderer;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.config.Config;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
@@ -52,6 +53,7 @@ public class Nametags extends Module {
     private final SettingGroup sgPlayers = settings.createGroup("Players");
     private final SettingGroup sgItems = settings.createGroup("Items");
     private final SettingGroup sgRender = settings.createGroup("Render");
+    private final SettingGroup sgColors = settings.createGroup("Colors");
 
     // General
 
@@ -118,7 +120,7 @@ public class Nametags extends Module {
         .build()
     );
 
-    //Players
+    // Players
 
     private final Setting<Boolean> displayHealth = sgPlayers.add(new BoolSetting.Builder()
         .name("health")
@@ -155,9 +157,17 @@ public class Nametags extends Module {
         .build()
     );
 
-    private final Setting<Boolean> displayItems = sgPlayers.add(new BoolSetting.Builder()
-        .name("items")
-        .description("Displays armor and hand items above the name tags.")
+    // ---- 拆分物品显示 ----
+    private final Setting<Boolean> displayArmor = sgPlayers.add(new BoolSetting.Builder()
+        .name("armor")
+        .description("Displays armor above the name tags.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> displayHandItems = sgPlayers.add(new BoolSetting.Builder()
+        .name("hand-items")
+        .description("Displays hand items (main hand and offhand) above the name tags.")
         .defaultValue(true)
         .build()
     );
@@ -167,7 +177,7 @@ public class Nametags extends Module {
         .description("The spacing between items.")
         .defaultValue(2)
         .range(0, 10)
-        .visible(displayItems::get)
+        .visible(() -> displayArmor.get() || displayHandItems.get())
         .build()
     );
 
@@ -175,7 +185,7 @@ public class Nametags extends Module {
         .name("ignore-empty-slots")
         .description("Doesn't add spacing where an empty item stack would be.")
         .defaultValue(true)
-        .visible(displayItems::get)
+        .visible(() -> displayArmor.get() || displayHandItems.get())
         .build()
     );
 
@@ -183,7 +193,7 @@ public class Nametags extends Module {
         .name("durability")
         .description("Displays item durability as either a total, percentage, or neither.")
         .defaultValue(Durability.None)
-        .visible(displayItems::get)
+        .visible(() -> displayArmor.get() || displayHandItems.get())
         .build()
     );
 
@@ -191,14 +201,14 @@ public class Nametags extends Module {
         .name("display-enchants")
         .description("Displays item enchantments on the items.")
         .defaultValue(false)
-        .visible(displayItems::get)
+        .visible(() -> displayArmor.get() || displayHandItems.get())
         .build()
     );
 
     private final Setting<Set<RegistryKey<Enchantment>>> shownEnchantments = sgPlayers.add(new EnchantmentListSetting.Builder()
         .name("shown-enchantments")
         .description("The enchantments that are shown on nametags.")
-        .visible(() -> displayItems.get() && displayEnchants.get())
+        .visible(() -> (displayArmor.get() || displayHandItems.get()) && displayEnchants.get())
         .defaultValue(
             Enchantments.PROTECTION,
             Enchantments.BLAST_PROTECTION,
@@ -212,7 +222,7 @@ public class Nametags extends Module {
         .name("enchantment-position")
         .description("Where the enchantments are rendered.")
         .defaultValue(Position.Above)
-        .visible(() -> displayItems.get() && displayEnchants.get())
+        .visible(() -> (displayArmor.get() || displayHandItems.get()) && displayEnchants.get())
         .build()
     );
 
@@ -222,7 +232,7 @@ public class Nametags extends Module {
         .defaultValue(3)
         .range(1, 5)
         .sliderRange(1, 5)
-        .visible(() -> displayItems.get() && displayEnchants.get())
+        .visible(() -> (displayArmor.get() || displayHandItems.get()) && displayEnchants.get())
         .build()
     );
 
@@ -232,11 +242,11 @@ public class Nametags extends Module {
         .defaultValue(1)
         .range(0.1, 2)
         .sliderRange(0.1, 2)
-        .visible(() -> displayItems.get() && displayEnchants.get())
+        .visible(() -> (displayArmor.get() || displayHandItems.get()) && displayEnchants.get())
         .build()
     );
 
-    //Items
+    // Items
 
     private final Setting<Boolean> itemCount = sgItems.add(new BoolSetting.Builder()
         .name("show-count")
@@ -245,8 +255,36 @@ public class Nametags extends Module {
         .build()
     );
 
-    // Render
+    // ---- 颜色设置 ----
+    private final Setting<SettingColor> friendColor = sgColors.add(new ColorSetting.Builder()
+        .name("friend-color")
+        .description("The color of nametags for friends.")
+        .defaultValue(new SettingColor(0, 255, 0, 255))
+        .build()
+    );
 
+    private final Setting<Boolean> friendColorEnable = sgColors.add(new BoolSetting.Builder()
+        .name("friend-color-enable")
+        .description("Enable custom color for friends.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<SettingColor> enemyColor = sgColors.add(new ColorSetting.Builder()
+        .name("enemy-color")
+        .description("The color of nametags for enemies.")
+        .defaultValue(new SettingColor(255, 0, 0, 255))
+        .build()
+    );
+
+    private final Setting<Boolean> enemyColorEnable = sgColors.add(new BoolSetting.Builder()
+        .name("enemy-color-enable")
+        .description("Enable custom color for enemies.")
+        .defaultValue(true)
+        .build()
+    );
+
+    // ---- 原有渲染设置 ----
     private final Setting<SettingColor> background = sgRender.add(new ColorSetting.Builder()
         .name("background-color")
         .description("The color of the nametag background.")
@@ -256,7 +294,7 @@ public class Nametags extends Module {
 
     private final Setting<SettingColor> nameColor = sgRender.add(new ColorSetting.Builder()
         .name("name-color")
-        .description("The color of the nametag names.")
+        .description("The color of the nametag names for non-friend/enemy players.")
         .defaultValue(new SettingColor())
         .build()
     );
@@ -414,14 +452,25 @@ public class Nametags extends Module {
 
         gmText = "[" + gmText + "] ";
 
-        // Name
+        // ---- 名字颜色（支持好友/敌人） ----
         String name;
-        Color nameColor = PlayerUtils.getPlayerColor(player, this.nameColor.get());
+        Color nameColor;
 
-        if (player == mc.player) name = Modules.get().get(NameProtect.class).getName(player.getName().getString());
-        else {
+        if (player == mc.player) {
+            name = Modules.get().get(NameProtect.class).getName(player.getName().getString());
+            nameColor = this.nameColor.get();
+        } else {
             if (displayPrefix.get()) name = player.getDisplayName().getString();
             else name = player.getName().getString();
+
+            // 优先敌人 -> 好友 -> 默认
+            if (Enemies.get().isEnemy(player) && enemyColorEnable.get()) {
+                nameColor = enemyColor.get();
+            } else if (Friends.get().isFriend(player) && friendColorEnable.get()) {
+                nameColor = friendColor.get();
+            } else {
+                nameColor = this.nameColor.get();
+            }
         }
 
         // Health
@@ -477,23 +526,35 @@ public class Nametags extends Module {
         if (displayPing.get()) hX = text.render(pingText, hX, hY, pingColor.get(), shadow);
         if (displayDistance.get() && renderPlayerDistance) {
             switch (distanceColorMode.get()) {
-                case Flat ->  text.render(distText, hX, hY, distanceColor.get(), shadow);
+                case Flat -> text.render(distText, hX, hY, distanceColor.get(), shadow);
                 case Gradient -> text.render(distText, hX, hY, EntityUtils.getColorFromDistance(player), shadow);
             }
         }
 
         text.end();
 
-        if (displayItems.get()) {
-            // Item calc
+        // ---- 物品渲染（拆分为盔甲和手部） ----
+        if (displayArmor.get() || displayHandItems.get()) {
+            // 定义物品槽位映射: [主手, 头盔, 胸甲, 腿甲, 靴子, 副手]
+            int[] slotIndices = {0, 1, 2, 3, 4, 5};
+            boolean[] slotEnabled = {
+                displayHandItems.get(), // 主手
+                displayArmor.get(),     // 头盔
+                displayArmor.get(),     // 胸甲
+                displayArmor.get(),     // 腿甲
+                displayArmor.get(),     // 靴子
+                displayHandItems.get()  // 副手
+            };
+
+            // 计算每个槽位的宽度
             Arrays.fill(itemWidths, 0);
             boolean hasItems = false;
             int maxEnchantCount = 0;
 
             for (int i = 0; i < 6; i++) {
+                if (!slotEnabled[i]) continue;
                 ItemStack itemStack = getItem(player, i);
 
-                // Setting up widths
                 if (itemWidths[i] == 0 && (!ignoreEmpty.get() || !itemStack.isEmpty()))
                     itemWidths[i] = 32 + itemSpacing.get();
 
@@ -522,8 +583,9 @@ public class Nametags extends Module {
             double y = -heightDown - 7 - itemsHeight;
             double x = -itemWidthHalf;
 
-            // Rendering items and enchants
+            // 渲染物品
             for (int i = 0; i < 6; i++) {
+                if (!slotEnabled[i]) continue;
                 ItemStack stack = getItem(player, i);
 
                 RenderUtils.drawItem(event.drawContext, stack, (int) x, (int) y, 2, true, null, false);
@@ -585,7 +647,7 @@ public class Nametags extends Module {
 
                 x += itemWidths[i];
             }
-        } else if (displayEnchants.get()) displayEnchants.set(false);
+        }
 
         NametagUtils.end(event.drawContext);
     }
@@ -624,11 +686,11 @@ public class Nametags extends Module {
         TextRenderer text = TextRenderer.get();
         NametagUtils.begin(pos);
 
-        //Name
+        // Name
         String nameText = entity.getType().getName().getString();
         nameText += " ";
 
-        //Health
+        // Health
         float absorption = entity.getAbsorptionAmount();
         int health = Math.round(entity.getHealth() + absorption);
         double healthPercentage = health / (entity.getMaxHealth() + absorption);
@@ -664,7 +726,7 @@ public class Nametags extends Module {
         TextRenderer text = TextRenderer.get();
         NametagUtils.begin(pos);
 
-        //Name
+        // Name
         String nameText = entity.getType().getName().getString();
 
         double nameWidth = text.getWidth(nameText, shadow);

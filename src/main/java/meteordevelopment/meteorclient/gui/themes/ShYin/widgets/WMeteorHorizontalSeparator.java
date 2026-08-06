@@ -3,11 +3,11 @@
  * Copyright (c) Meteor Development.
  */
 
-package meteordevelopment.meteorclient.gui.themes.meteor.widgets;
+package meteordevelopment.meteorclient.gui.themes.ShYin.widgets;
 
 import meteordevelopment.meteorclient.gui.renderer.GuiRenderer;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorGuiTheme;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorWidget;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorGuiTheme;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorWidget;
 import meteordevelopment.meteorclient.gui.widgets.WHorizontalSeparator;
 
 public class WMeteorHorizontalSeparator extends WHorizontalSeparator implements MeteorWidget {

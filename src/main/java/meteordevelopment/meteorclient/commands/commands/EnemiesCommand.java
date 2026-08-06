@@ -8,7 +8,7 @@ package meteordevelopment.meteorclient.commands.commands;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import meteordevelopment.meteorclient.commands.Command;
-import meteordevelopment.meteorclient.commands.arguments.EnemyArgumentType;
+import meteordevelopment.meteorclient.commands.arguments.EnemyArgumentType;  // 导入新参数类型
 import meteordevelopment.meteorclient.commands.arguments.PlayerListEntryArgumentType;
 import meteordevelopment.meteorclient.systems.enemies.Enemy;
 import meteordevelopment.meteorclient.systems.enemies.Enemies;
@@ -58,7 +58,8 @@ public class EnemiesCommand extends Command {
             )
         );
 
-        builder.then(literal("list").executes(context -> {
+        builder.then(literal("list")
+            .executes(context -> {
                 info("--- Enemies ((highlight)%s(default)) ---", Enemies.get().count());
                 Enemies.get().forEach(enemy -> ChatUtils.info("(highlight)%s".formatted(enemy.getName())));
                 return SINGLE_SUCCESS;

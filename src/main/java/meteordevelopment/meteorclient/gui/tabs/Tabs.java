@@ -26,6 +26,7 @@ public class Tabs {
         add(new ConfigTab());
         add(new GuiTab());
         add(new HudTab());
+        add(new EnemiesTab());
         add(new FriendsTab());
         add(new MacrosTab());
         add(new ProfilesTab());

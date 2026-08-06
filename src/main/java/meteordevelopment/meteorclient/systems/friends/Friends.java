@@ -8,6 +8,8 @@ package meteordevelopment.meteorclient.systems.friends;
 import com.mojang.util.UndashedUuid;
 import meteordevelopment.meteorclient.systems.System;
 import meteordevelopment.meteorclient.systems.Systems;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
+import meteordevelopment.meteorclient.systems.enemies.Enemy;
 import meteordevelopment.meteorclient.utils.misc.NbtUtils;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import net.minecraft.client.network.PlayerListEntry;
@@ -35,6 +37,13 @@ public class Friends extends System<Friends> implements Iterable<Friend> {
     public boolean add(Friend friend) {
         if (friend.name.isEmpty() || friend.name.contains(" ")) return false;
         if (get(friend.name) != null) return false;
+
+        // ---- 互斥：如果该玩家是敌人，先从敌人列表移除 ----
+        Enemy existingEnemy = Enemies.get().get(friend.name);
+        if (existingEnemy != null) {
+            Enemies.get().remove(existingEnemy);
+        }
+        // -----------------------------------------
 
         friends.add(friend);
         save();

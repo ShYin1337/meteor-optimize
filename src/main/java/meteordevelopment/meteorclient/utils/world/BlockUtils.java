@@ -54,7 +54,7 @@ public class BlockUtils {
         MeteorClient.EVENT_BUS.subscribe(BlockUtils.class);
     }
 
-    // Placing
+    // ======================== 原有 place 方法（保持不变） ========================
 
     public static boolean place(BlockPos blockPos, FindItemResult findItemResult, int rotationPriority) {
         return place(blockPos, findItemResult, rotationPriority, true);
@@ -109,24 +109,99 @@ public class BlockUtils {
         BlockHitResult bhr = new BlockHitResult(hitPos, side.getOpposite(), neighbour, false);
 
         if (rotate) {
-            Rotations.rotate(Rotations.getYaw(hitPos), Rotations.getPitch(hitPos), rotationPriority, () -> {
-                InvUtils.swap(slot, swapBack);
-
-                interact(bhr, hand, swingHand);
-
-                if (swapBack) InvUtils.swapBack();
-            });
+            Rotations.rotate(
+                Rotations.getYaw(hitPos),
+                Rotations.getPitch(hitPos),
+                rotationPriority,
+                false,
+                200,
+                0,
+                () -> {
+                    InvUtils.swap(slot, swapBack);
+                    interact(bhr, hand, swingHand);
+                    if (swapBack) InvUtils.swapBack();
+                }
+            );
         } else {
             InvUtils.swap(slot, swapBack);
-
             interact(bhr, hand, swingHand);
-
             if (swapBack) InvUtils.swapBack();
         }
 
+        return true;
+    }
+
+    // ======================== 新增：指定放置面的 place 方法 ========================
+
+    /**
+     * 放置方块到指定位置，并指定要点击的支撑面。
+     * @param blockPos       目标方块位置（要放置的位置）
+     * @param findItemResult 物品查找结果
+     * @param face           支撑方块相对目标方块的方向（即支撑方块在目标方块的哪一侧）
+     * @param rotate         是否旋转
+     * @param rotationPriority 旋转优先级
+     * @param swingHand      是否挥动手
+     * @param checkEntities  是否检查实体碰撞
+     * @param swapBack       是否交换回原槽位
+     * @return 是否成功放置
+     */
+    public static boolean place(BlockPos blockPos, FindItemResult findItemResult, Direction face, boolean rotate, int rotationPriority, boolean swingHand, boolean checkEntities, boolean swapBack) {
+        if (findItemResult.isOffhand()) {
+            return place(blockPos, Hand.OFF_HAND, mc.player.getInventory().getSelectedSlot(), face, rotate, rotationPriority, swingHand, checkEntities, swapBack);
+        } else if (findItemResult.isHotbar()) {
+            return place(blockPos, Hand.MAIN_HAND, findItemResult.slot(), face, rotate, rotationPriority, swingHand, checkEntities, swapBack);
+        }
+        return false;
+    }
+
+    /**
+     * 放置方块到指定位置，并指定要点击的支撑面（槽位版本）。
+     */
+    public static boolean place(BlockPos blockPos, Hand hand, int slot, Direction face, boolean rotate, int rotationPriority, boolean swingHand, boolean checkEntities, boolean swapBack) {
+        if (slot < 0 || slot > 8) return false;
+
+        Block toPlace = Blocks.OBSIDIAN;
+        ItemStack i = hand == Hand.MAIN_HAND ? mc.player.getInventory().getStack(slot) : mc.player.getInventory().getStack(SlotUtils.OFFHAND);
+        if (i.getItem() instanceof BlockItem blockItem) toPlace = blockItem.getBlock();
+        if (!canPlaceBlock(blockPos, checkEntities, toPlace)) return false;
+
+        if (face == null) {
+            // 如果未指定面，回退到自动计算
+            return place(blockPos, hand, slot, rotate, rotationPriority, swingHand, checkEntities, swapBack);
+        }
+
+        // 支撑方块的位置：目标方块沿着 face 方向偏移
+        BlockPos supportPos = blockPos.offset(face);
+        // 实际点击的面：支撑方块上朝向目标方块的面（即 face 的反方向）
+        Direction clickFace = face.getOpposite();
+
+        Vec3d hitPos = Rotations.getFaceCenter(supportPos, clickFace);
+        BlockHitResult bhr = new BlockHitResult(hitPos, clickFace, supportPos, false);
+
+        if (rotate) {
+            Rotations.rotate(
+                Rotations.getYaw(hitPos),
+                Rotations.getPitch(hitPos),
+                rotationPriority,
+                false,
+                200,
+                0,
+                () -> {
+                    InvUtils.swap(slot, swapBack);
+                    interact(bhr, hand, swingHand);
+                    if (swapBack) InvUtils.swapBack();
+                }
+            );
+        } else {
+            InvUtils.swap(slot, swapBack);
+            interact(bhr, hand, swingHand);
+            if (swapBack) InvUtils.swapBack();
+        }
 
         return true;
     }
+
+    // ======================== 以下为原有方法，全部保留 ========================
 
     public static void interact(BlockHitResult blockHitResult, Hand hand, boolean swing) {
         boolean wasSneaking = mc.player.isSneaking();
@@ -144,14 +219,8 @@ public class BlockUtils {
 
     public static boolean canPlaceBlock(BlockPos blockPos, boolean checkEntities, Block block) {
         if (blockPos == null) return false;
-
-        // Check y level
         if (!World.isValid(blockPos)) return false;
-
-        // Check if current block is replaceable
         if (!mc.world.getBlockState(blockPos).isReplaceable()) return false;
-
-        // Check if intersects entities
         return !checkEntities || mc.world.canPlace(block.getDefaultState(), blockPos, ShapeContext.absent());
     }
 
@@ -172,10 +241,7 @@ public class BlockUtils {
             BlockPos neighbor = blockPos.offset(side);
             BlockState state = mc.world.getBlockState(neighbor);
 
-            // Check if neighbour isn't empty
             if (state.isAir() || isClickable(state.getBlock())) continue;
-
-            // Check if neighbour is a fluid
             if (!state.getFluidState().isEmpty()) continue;
 
             double relevancy = side.getAxis().choose(lookVec.getX(), lookVec.getY(), lookVec.getZ()) * side.getDirection().offset();
@@ -200,10 +266,7 @@ public class BlockUtils {
             BlockPos neighbor = blockPos.offset(side);
             BlockState state = mc.world.getBlockState(neighbor);
 
-            // Check if neighbour isn't empty
             if (state.isAir() || isClickable(state.getBlock())) continue;
-
-            // Check if neighbour is a fluid
             if (!state.getFluidState().isEmpty()) continue;
 
             double distance = pos.squaredDistanceTo(neighbor.getX(), neighbor.getY(), neighbor.getZ());
@@ -237,7 +300,6 @@ public class BlockUtils {
     public static boolean breakBlock(BlockPos blockPos, boolean swing) {
         if (!canBreak(blockPos, mc.world.getBlockState(blockPos))) return false;
 
-        // Creating new instance of block pos because minecraft assigns the parameter to a field, and we don't want it to change when it has been stored in a field somewhere
         BlockPos pos = blockPos instanceof BlockPos.Mutable ? new BlockPos(blockPos) : blockPos;
 
         InstantRebreak ir = Modules.get().get(InstantRebreak.class);
@@ -306,7 +368,6 @@ public class BlockUtils {
             || block instanceof NoteBlock
             || block instanceof TrapdoorBlock;
     }
-
 
     public static MobSpawn isValidMobSpawn(BlockPos blockPos, BlockState blockState, int spawnLightLimit) {
         boolean snow = blockState.getBlock() instanceof SnowBlock && blockState.get(SnowBlock.LAYERS) == 1;

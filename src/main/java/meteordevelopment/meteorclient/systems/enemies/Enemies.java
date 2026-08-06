@@ -8,6 +8,8 @@ package meteordevelopment.meteorclient.systems.enemies;
 import com.mojang.util.UndashedUuid;
 import meteordevelopment.meteorclient.systems.System;
 import meteordevelopment.meteorclient.systems.Systems;
+import meteordevelopment.meteorclient.systems.friends.Friend;
+import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.utils.misc.NbtUtils;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import net.minecraft.client.network.PlayerListEntry;
@@ -16,10 +18,7 @@ import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Iterator;
-import java.util.List;
+import java.util.*;
 
 public class Enemies extends System<Enemies> implements Iterable<Enemy> {
     private final List<Enemy> enemies = new ArrayList<>();
@@ -32,12 +31,24 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
         return Systems.get(Enemies.class);
     }
 
+    /**
+     * 添加敌人，如果该玩家是朋友则自动从朋友列表移除
+     */
     public boolean add(Enemy enemy) {
         if (enemy.name.isEmpty() || enemy.name.contains(" ")) return false;
         if (get(enemy.name) != null) return false;
 
+        // ---- 互斥：如果该玩家是朋友，先从朋友列表移除 ----
+        Friend existingFriend = Friends.get().get(enemy.name);
+        if (existingFriend != null) {
+            Friends.get().remove(existingFriend);
+        }
+
         enemies.add(enemy);
         save();
+
+        // 异步更新头像信息
+        MeteorExecutor.execute(enemy::updateInfo);
 
         return true;
     }
@@ -47,7 +58,14 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
             save();
             return true;
         }
+        return false;
+    }
 
+    public boolean remove(String name) {
+        Enemy enemy = get(name);
+        if (enemy != null) {
+            return remove(enemy);
+        }
         return false;
     }
 
@@ -57,7 +75,6 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
                 return enemy;
             }
         }
-
         return null;
     }
 
@@ -69,16 +86,35 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
         return get(player.getProfile().name());
     }
 
-    public boolean isEnemy(PlayerEntity player) {
-        return player != null && get(player) != null;
+    public Enemy get(UUID uuid) {
+        for (Enemy enemy : enemies) {
+            UUID enemyId = enemy.getId();
+            if (enemyId != null && enemyId.equals(uuid)) {
+                return enemy;
+            }
+        }
+        return null;
     }
 
-    public boolean isEnemy(PlayerListEntry player) {
+    public boolean isEnemy(PlayerEntity player) {
+        if (player == null) return false;
+        // 如果对方是朋友，则不是敌人
+        if (Friends.get().isFriend(player)) return false;
         return get(player) != null;
     }
 
+    public boolean isEnemy(PlayerListEntry player) {
+        if (Friends.get().isFriend(player)) return false;
+        return get(player) != null;
+    }
+
+    public boolean isEnemy(String name) {
+        if (Friends.get().get(name) != null) return false;
+        return get(name) != null;
+    }
+
     public boolean shouldAttack(PlayerEntity player) {
-        return !isEnemy(player);
+        return isEnemy(player);
     }
 
     public int count() {
@@ -89,6 +125,23 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
         return enemies.isEmpty();
     }
 
+    public List<Enemy> getAll() {
+        return new ArrayList<>(enemies);
+    }
+
+    public List<String> getAllNames() {
+        List<String> names = new ArrayList<>();
+        for (Enemy enemy : enemies) {
+            names.add(enemy.name);
+        }
+        return names;
+    }
+
+    public void clear() {
+        enemies.clear();
+        save();
+    }
+
     @Override
     public @NotNull Iterator<Enemy> iterator() {
         return enemies.iterator();
@@ -97,9 +150,7 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
     @Override
     public NbtCompound toTag() {
         NbtCompound tag = new NbtCompound();
-
         tag.put("enemies", NbtUtils.listToTag(enemies));
-
         return tag;
     }
 
@@ -124,6 +175,7 @@ public class Enemies extends System<Enemies> implements Iterable<Enemy> {
 
         Collections.sort(enemies);
 
+        // 异步更新头像
         MeteorExecutor.execute(() -> enemies.forEach(Enemy::updateInfo));
 
         return this;

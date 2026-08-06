@@ -3,17 +3,17 @@
  * Copyright (c) Meteor Development.
  */
 
-package meteordevelopment.meteorclient.gui.themes.meteor;
+package meteordevelopment.meteorclient.gui.themes.ShYin;
 
 import meteordevelopment.meteorclient.gui.DefaultSettingsWidgetFactory;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.gui.renderer.packer.GuiTexture;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.*;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorDropdown;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorSlider;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.input.WMeteorTextBox;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.pressable.*;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.*;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.input.WMeteorDropdown;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.input.WMeteorSlider;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.input.WMeteorTextBox;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.pressable.*;
 import meteordevelopment.meteorclient.gui.utils.AlignmentX;
 import meteordevelopment.meteorclient.gui.utils.CharFilter;
 import meteordevelopment.meteorclient.gui.widgets.*;

@@ -5,31 +5,46 @@
 
 package meteordevelopment.meteorclient.systems.modules.render;
 
+import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
+import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixin.ClientPlayerInteractionManagerAccessor;
 import meteordevelopment.meteorclient.mixin.WorldRendererAccessor;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
+import meteordevelopment.meteorclient.renderer.text.TextRenderer;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
+import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.world.HighwayBuilder;
 import meteordevelopment.meteorclient.systems.modules.world.PacketMine;
+import meteordevelopment.meteorclient.utils.render.NametagUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.entity.player.BlockBreakingInfo;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.shape.VoxelShape;
+import org.joml.Vector3d;
 
-import java.util.List;
-import java.util.Map;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class BreakIndicators extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgName = settings.createGroup("Breaker Name");
+    private final SettingGroup sgProgress = settings.createGroup("Progress");
+    private final SettingGroup sgSpecial = settings.createGroup("Special States");
+    private final SettingGroup sgColors = settings.createGroup("Colors");
 
+    // ============ General ============
     private final Setting<ShapeMode> shapeMode = sgGeneral.add(new EnumSetting.Builder<ShapeMode>()
         .name("shape-mode")
         .description("How the shapes are rendered.")
@@ -44,164 +59,489 @@ public class BreakIndicators extends Module {
         .build()
     );
 
-    private final Setting<SettingColor> startSideColor = sgGeneral.add(new ColorSetting.Builder()
-        .name("start-side-color")
-        .description("The side color for the non-broken block.")
-        .defaultValue(new SettingColor(25, 252, 25, 150))
-        .visible(() -> shapeMode.get().sides())
+    // ============ 外框颜色 ============
+    private final Setting<SettingColor> boxNormalColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-normal-color")
+        .description("Color of the normal block outline box (side).")
+        .defaultValue(new SettingColor(255, 255, 255, 80))
         .build()
     );
 
-    private final Setting<SettingColor> startLineColor = sgGeneral.add(new ColorSetting.Builder()
-        .name("start-line-color")
-        .description("The line color for the non-broken block.")
-        .defaultValue(new SettingColor(25, 252, 25, 150))
-        .visible(() -> shapeMode.get().lines())
+    private final Setting<SettingColor> boxNormalLineColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-normal-line-color")
+        .description("Color of the normal block outline box (line).")
+        .defaultValue(new SettingColor(255, 255, 255, 180))
         .build()
     );
 
-    private final Setting<SettingColor> endSideColor = sgGeneral.add(new ColorSetting.Builder()
-        .name("end-side-color")
-        .description("The side color for the fully-broken block.")
-        .defaultValue(new SettingColor(255, 25, 25, 150))
-        .visible(() -> shapeMode.get().sides())
+    private final Setting<SettingColor> boxAirColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-air-color")
+        .description("Color of the block outline box for 'Air' state (side).")
+        .defaultValue(new SettingColor(255, 165, 0, 80))
         .build()
     );
 
-    private final Setting<SettingColor> endLineColor = sgGeneral.add(new ColorSetting.Builder()
-        .name("end-line-color")
-        .description("The line color for the fully-broken block.")
-        .defaultValue(new SettingColor(255, 25, 25, 150))
-        .visible(() -> shapeMode.get().lines())
+    private final Setting<SettingColor> boxAirLineColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-air-line-color")
+        .description("Color of the block outline box for 'Air' state (line).")
+        .defaultValue(new SettingColor(255, 165, 0, 180))
         .build()
     );
 
-    private final Color cSides = new Color();
-    private final Color cLines = new Color();
+    private final Setting<SettingColor> boxInstantColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-instant-color")
+        .description("Color of the block outline box for 'Instant' state (side).")
+        .defaultValue(new SettingColor(255, 0, 0, 80))
+        .build()
+    );
+
+    private final Setting<SettingColor> boxInstantLineColor = sgColors.add(new ColorSetting.Builder()
+        .name("box-instant-line-color")
+        .description("Color of the block outline box for 'Instant' state (line).")
+        .defaultValue(new SettingColor(255, 0, 0, 180))
+        .build()
+    );
+
+    // ============ Breaker Name ============
+    private final Setting<Boolean> showBreakerName = sgName.add(new BoolSetting.Builder()
+        .name("show-breaker-name")
+        .description("Show the name of the player breaking the block.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> nameScale = sgName.add(new DoubleSetting.Builder()
+        .name("name-scale")
+        .description("Scale of the breaker name text.")
+        .defaultValue(0.8)
+        .min(0.1)
+        .sliderMax(2)
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> nameColor = sgName.add(new ColorSetting.Builder()
+        .name("name-color")
+        .description("Color of the breaker name text for normal players.")
+        .defaultValue(new SettingColor(230, 230, 230))
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> friendNameColor = sgName.add(new ColorSetting.Builder()
+        .name("friend-name-color")
+        .description("Color of the breaker name text for friends.")
+        .defaultValue(new SettingColor(0, 230, 0))
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    private final Setting<Boolean> friendNameColorEnable = sgName.add(new BoolSetting.Builder()
+        .name("friend-name-color-enable")
+        .description("Enable custom color for friends.")
+        .defaultValue(true)
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> enemyNameColor = sgName.add(new ColorSetting.Builder()
+        .name("enemy-name-color")
+        .description("Color of the breaker name text for enemies.")
+        .defaultValue(new SettingColor(230, 0, 0))
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    private final Setting<Boolean> enemyNameColorEnable = sgName.add(new BoolSetting.Builder()
+        .name("enemy-name-color-enable")
+        .description("Enable custom color for enemies.")
+        .defaultValue(true)
+        .visible(showBreakerName::get)
+        .build()
+    );
+
+    // ============ Progress ============
+    private final Setting<Boolean> showProgress = sgProgress.add(new BoolSetting.Builder()
+        .name("show-progress")
+        .description("Show progress percentage above the block.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> progressScale = sgProgress.add(new DoubleSetting.Builder()
+        .name("progress-scale")
+        .description("Scale of the progress text.")
+        .defaultValue(0.8)
+        .min(0.1)
+        .sliderMax(3)
+        .visible(showProgress::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> progressColor = sgProgress.add(new ColorSetting.Builder()
+        .name("progress-color")
+        .description("Color of the progress text.")
+        .defaultValue(new SettingColor(230, 230, 230))
+        .visible(showProgress::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> progressDoneColor = sgProgress.add(new ColorSetting.Builder()
+        .name("progress-done-color")
+        .description("Color of the progress text when completed (100%).")
+        .defaultValue(new SettingColor(0, 230, 0))
+        .visible(showProgress::get)
+        .build()
+    );
+
+    private final Setting<Double> smoothSpeed = sgProgress.add(new DoubleSetting.Builder()
+        .name("smooth-speed")
+        .description("Speed of progress animation (0 = instant, 1 = slow).")
+        .defaultValue(0.15)
+        .min(0)
+        .max(1)
+        .sliderMax(1)
+        .visible(showProgress::get)
+        .build()
+    );
+
+    // ============ Special States ============
+    private final Setting<Boolean> detectAir = sgSpecial.add(new BoolSetting.Builder()
+        .name("detect-air")
+        .description("Show 'Air' on blocks that are mined into air.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<SettingColor> airTextColor = sgSpecial.add(new ColorSetting.Builder()
+        .name("air-text-color")
+        .description("Color for 'Air' text.")
+        .defaultValue(new SettingColor(230, 130, 0))
+        .visible(detectAir::get)
+        .build()
+    );
+
+    private final Setting<Boolean> detectInstant = sgSpecial.add(new BoolSetting.Builder()
+        .name("detect-instant")
+        .description("Show 'Instant' on blocks that are broken and replaced within a short time.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> instantThreshold = sgSpecial.add(new IntSetting.Builder()
+        .name("instant-threshold")
+        .description("Ticks threshold for 'Instant' detection.")
+        .defaultValue(10)
+        .min(1)
+        .max(100)
+        .sliderRange(1, 100)
+        .visible(detectInstant::get)
+        .build()
+    );
+
+    private final Setting<SettingColor> instantTextColor = sgSpecial.add(new ColorSetting.Builder()
+        .name("instant-text-color")
+        .description("Color for 'Instant' text.")
+        .defaultValue(new SettingColor(230, 0, 0))
+        .visible(detectInstant::get)
+        .build()
+    );
+
+    // ============ State Tracking ============
+    private static class BreakState {
+        public BlockPos pos;
+        public BlockState lastState;
+        public int lastSeenTick;
+        public int entityId;
+        public double targetProgress;
+        public double smoothProgress;
+        public boolean isComplete;
+        public String specialState;
+        public int lastPlaceTick = -9999;
+
+        public BreakState(BlockPos pos, BlockState state, int tick, int entityId) {
+            this.pos = pos;
+            this.lastState = state;
+            this.lastSeenTick = tick;
+            this.entityId = entityId;
+            this.targetProgress = 0;
+            this.smoothProgress = 0;
+            this.isComplete = false;
+            this.specialState = null;
+        }
+    }
+
+    private final Map<Integer, BlockPos> playerTargets = new ConcurrentHashMap<>();
+    private final Map<BlockPos, BreakState> trackedBlocks = new ConcurrentHashMap<>();
+
+    private final Vector3d pos = new Vector3d();
 
     public BreakIndicators() {
-        super(Categories.Render, "break-indicators", "Renders the progress of a block being broken.");
+        super(Categories.Render, "break-indicators", "Renders breaking progress with advanced features.");
+    }
+
+    @Override
+    public void onActivate() {
+        playerTargets.clear();
+        trackedBlocks.clear();
     }
 
     @EventHandler
-    private void onRender(Render3DEvent event) {
-        renderNormal(event);
-
-        if (packetMine.get() && !Modules.get().get(PacketMine.class).blocks.isEmpty()) {
-            renderPacket(event, Modules.get().get(PacketMine.class).blocks);
-        }
-
-        HighwayBuilder b = Modules.get().get(HighwayBuilder.class);
-        if (!b.isActive()) return;
-
-        if (b.normalMining != null) {
-            VoxelShape voxelShape = b.normalMining.blockState.getOutlineShape(mc.world, b.normalMining.blockPos);
-            if (voxelShape.isEmpty()) return;
-
-            double normalised = Math.min(1, b.normalMining.progress());
-            renderBlock(event, voxelShape.getBoundingBox(), b.normalMining.blockPos, 1 - normalised, normalised);
-        }
-
-        if (b.packetMining != null) {
-            VoxelShape voxelShape = b.packetMining.blockState.getOutlineShape(mc.world, b.packetMining.blockPos);
-            if (voxelShape.isEmpty()) return;
-
-            double normalised = Math.min(1, b.packetMining.progress());
-            renderBlock(event, voxelShape.getBoundingBox(), b.packetMining.blockPos, 1 - normalised, normalised);
-        }
-    }
-
-    private void renderNormal(Render3DEvent event) {
+    private void onTick(TickEvent.Pre event) {
+        int currentTick = mc.player.age;
         Map<Integer, BlockBreakingInfo> blocks = ((WorldRendererAccessor) mc.worldRenderer).meteor$getBlockBreakingInfos();
 
-        float ownBreakingStage = ((ClientPlayerInteractionManagerAccessor) mc.interactionManager).meteor$getBreakingProgress();
-        BlockPos ownBreakingPos = ((ClientPlayerInteractionManagerAccessor) mc.interactionManager).meteor$getCurrentBreakingBlockPos();
-
-        if (ownBreakingPos != null && ownBreakingStage > 0) {
-            BlockState state = mc.world.getBlockState(ownBreakingPos);
-            VoxelShape shape = state.getOutlineShape(mc.world, ownBreakingPos);
-            if (shape == null || shape.isEmpty()) return;
-
-            Box orig = shape.getBoundingBox();
-
-            double shrinkFactor = 1d - ownBreakingStage;
-
-            renderBlock(event, orig, ownBreakingPos, shrinkFactor, ownBreakingStage);
-        }
-
-        blocks.values().forEach(info -> {
+        Set<Integer> activePlayers = new HashSet<>();
+        for (Map.Entry<Integer, BlockBreakingInfo> entry : blocks.entrySet()) {
+            int entityId = entry.getKey();
+            BlockBreakingInfo info = entry.getValue();
             BlockPos pos = info.getPos();
             int stage = info.getStage();
-            if (pos.equals(ownBreakingPos)) return;
 
-            BlockState state = mc.world.getBlockState(pos);
-            VoxelShape shape = state.getOutlineShape(mc.world, pos);
-            if (shape == null || shape.isEmpty()) return;
+            activePlayers.add(entityId);
 
-            Box orig = shape.getBoundingBox();
+            BlockPos oldTarget = playerTargets.get(entityId);
+            if (oldTarget != null && !oldTarget.equals(pos)) {
+                BreakState oldState = trackedBlocks.get(oldTarget);
+                if (oldState != null && oldState.entityId == entityId) {
+                    trackedBlocks.remove(oldTarget);
+                }
+            }
 
-            double shrinkFactor = (9 - (stage + 1)) / 9d;
-            double progress = 1d - shrinkFactor;
+            playerTargets.put(entityId, pos);
 
-            renderBlock(event, orig, pos, shrinkFactor, progress);
+            BreakState state = trackedBlocks.computeIfAbsent(pos, p -> new BreakState(p, mc.world.getBlockState(p), currentTick, entityId));
+            state.lastSeenTick = currentTick;
+            state.entityId = entityId;
+            // 进度从 0 到 1，限制在 0~1 之间
+            double target = Math.max(0, Math.min(1.0, (stage) / 8.0));
+            state.targetProgress = target;
+            state.lastState = mc.world.getBlockState(pos);
+
+            state.isComplete = target >= 1.0;
+        }
+
+        for (Map.Entry<BlockPos, BreakState> entry : trackedBlocks.entrySet()) {
+            BlockPos pos = entry.getKey();
+            BreakState state = entry.getValue();
+            BlockState currentState = mc.world.getBlockState(pos);
+
+            if (state.lastState.getBlock() == Blocks.AIR && currentState.getBlock() != Blocks.AIR) {
+                state.lastPlaceTick = currentTick;
+                if (state.specialState != null) {
+                    state.specialState = null;
+                    state.isComplete = false;
+                    state.targetProgress = 0;
+                    state.smoothProgress = 0;
+                }
+            }
+
+            if (currentState.getBlock() == Blocks.AIR) {
+                if (state.lastState.getBlock() != Blocks.AIR) {
+                    if (detectInstant.get() && currentTick - state.lastPlaceTick <= instantThreshold.get()) {
+                        state.specialState = "Instant";
+                        state.isComplete = true;
+                        state.targetProgress = 1.0;
+                    } else if (detectAir.get()) {
+                        state.specialState = "Air";
+                        state.isComplete = true;
+                        state.targetProgress = 1.0;
+                    }
+                } else if (state.specialState == null && detectAir.get()) {
+                    state.specialState = "Air";
+                    state.isComplete = true;
+                    state.targetProgress = 1.0;
+                }
+            }
+
+            state.lastState = currentState;
+        }
+
+        // ---- 玩家下线后清除方框 ----
+        for (Iterator<Map.Entry<BlockPos, BreakState>> it = trackedBlocks.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<BlockPos, BreakState> entry = it.next();
+            BreakState state = entry.getValue();
+            PlayerEntity player = (PlayerEntity) mc.world.getEntityById(state.entityId);
+            if (player == null) {
+                playerTargets.entrySet().removeIf(e -> e.getValue().equals(entry.getKey()));
+                it.remove();
+            }
+        }
+
+        // 清理：移除不再被任何玩家破坏且没有特殊状态的跟踪
+        trackedBlocks.entrySet().removeIf(entry -> {
+            BreakState state = entry.getValue();
+            if (state.specialState != null || state.isComplete) {
+                return false;
+            }
+            for (BlockPos target : playerTargets.values()) {
+                if (target.equals(entry.getKey())) {
+                    return false;
+                }
+            }
+            return currentTick - state.lastSeenTick > 100;
         });
-    }
 
-    private void renderPacket(Render3DEvent event, List<PacketMine.MyBlock> blocks) {
-        for (PacketMine.MyBlock block : blocks) {
-            if (block.mining && block.progress() != Double.POSITIVE_INFINITY) {
-                VoxelShape shape = block.blockState.getOutlineShape(mc.world, block.blockPos);
-                if (shape == null || shape.isEmpty()) return;
-
-                Box orig = shape.getBoundingBox();
-
-                double progressNormalised = Math.min(1, block.progress());
-                double shrinkFactor = 1d - progressNormalised;
-                BlockPos pos = block.blockPos;
-
-                renderBlock(event, orig, pos, shrinkFactor, progressNormalised);
+        double speed = smoothSpeed.get();
+        for (BreakState state : trackedBlocks.values()) {
+            if (speed <= 0) {
+                state.smoothProgress = state.targetProgress;
+            } else {
+                state.smoothProgress += (state.targetProgress - state.smoothProgress) * speed;
+                if (Math.abs(state.smoothProgress - state.targetProgress) < 0.001) {
+                    state.smoothProgress = state.targetProgress;
+                }
             }
         }
     }
 
-    private void renderBlock(Render3DEvent event, Box orig, BlockPos pos, double shrinkFactor, double progress) {
-        Box box = orig.shrink(
-            orig.getLengthX() * shrinkFactor,
-            orig.getLengthY() * shrinkFactor,
-            orig.getLengthZ() * shrinkFactor
-        );
+    @EventHandler
+    private void onRender(Render3DEvent event) {
+        renderBlocks(event);
+    }
 
-        double xShrink = (orig.getLengthX() * shrinkFactor) / 2;
-        double yShrink = (orig.getLengthY() * shrinkFactor) / 2;
-        double zShrink = (orig.getLengthZ() * shrinkFactor) / 2;
+    private void renderBlocks(Render3DEvent event) {
+        for (BreakState state : trackedBlocks.values()) {
+            BlockPos pos = state.pos;
+            BlockState blockState = mc.world.getBlockState(pos);
+            VoxelShape shape = blockState.getOutlineShape(mc.world, pos);
+            Box orig = shape == null || shape.isEmpty() ? new Box(0, 0, 0, 1, 1, 1) : shape.getBoundingBox();
+            renderBox(event, pos, orig, state);
+        }
 
-        double x1 = pos.getX() + box.minX + xShrink;
-        double y1 = pos.getY() + box.minY + yShrink;
-        double z1 = pos.getZ() + box.minZ + zShrink;
-        double x2 = pos.getX() + box.maxX + xShrink;
-        double y2 = pos.getY() + box.maxY + yShrink;
-        double z2 = pos.getZ() + box.maxZ + zShrink;
+        if (packetMine.get() && !Modules.get().get(PacketMine.class).blocks.isEmpty()) {
+            for (PacketMine.MyBlock block : Modules.get().get(PacketMine.class).blocks) {
+                if (block.mining && block.progress() != Double.POSITIVE_INFINITY) {
+                    renderBlockBox(event, block.blockPos);
+                }
+            }
+        }
 
-        Color c1Sides = startSideColor.get().copy().a(startSideColor.get().a / 2);
-        Color c2Sides = endSideColor.get().copy().a(endSideColor.get().a / 2);
+        HighwayBuilder b = Modules.get().get(HighwayBuilder.class);
+        if (b.isActive()) {
+            if (b.normalMining != null) renderBlockBox(event, b.normalMining.blockPos);
+            if (b.packetMining != null) renderBlockBox(event, b.packetMining.blockPos);
+        }
+    }
 
-        cSides.set(
-            (int) Math.round(c1Sides.r + (c2Sides.r - c1Sides.r) * progress),
-            (int) Math.round(c1Sides.g + (c2Sides.g - c1Sides.g) * progress),
-            (int) Math.round(c1Sides.b + (c2Sides.b - c1Sides.b) * progress),
-            (int) Math.round(c1Sides.a + (c2Sides.a - c1Sides.a) * progress)
-        );
+    private void renderBox(Render3DEvent event, BlockPos pos, Box orig, BreakState state) {
+        double x1 = pos.getX() + orig.minX;
+        double y1 = pos.getY() + orig.minY;
+        double z1 = pos.getZ() + orig.minZ;
+        double x2 = pos.getX() + orig.maxX;
+        double y2 = pos.getY() + orig.maxY;
+        double z2 = pos.getZ() + orig.maxZ;
 
-        Color c1Lines = startLineColor.get();
-        Color c2Lines = endLineColor.get();
+        SettingColor sideColor;
+        SettingColor lineColor;
 
-        cLines.set(
-            (int) Math.round(c1Lines.r + (c2Lines.r - c1Lines.r) * progress),
-            (int) Math.round(c1Lines.g + (c2Lines.g - c1Lines.g) * progress),
-            (int) Math.round(c1Lines.b + (c2Lines.b - c1Lines.b) * progress),
-            (int) Math.round(c1Lines.a + (c2Lines.a - c1Lines.a) * progress)
-        );
+        if (state.specialState != null) {
+            if (state.specialState.equals("Air")) {
+                sideColor = boxAirColor.get();
+                lineColor = boxAirLineColor.get();
+            } else if (state.specialState.equals("Instant")) {
+                sideColor = boxInstantColor.get();
+                lineColor = boxInstantLineColor.get();
+            } else {
+                sideColor = boxNormalColor.get();
+                lineColor = boxNormalLineColor.get();
+            }
+        } else {
+            sideColor = boxNormalColor.get();
+            lineColor = boxNormalLineColor.get();
+        }
 
-        event.renderer.box(x1, y1, z1, x2, y2, z2, cSides, cLines, shapeMode.get(), 0);
+        event.renderer.box(x1, y1, z1, x2, y2, z2, sideColor, lineColor, shapeMode.get(), 0);
+    }
+
+    private void renderBlockBox(Render3DEvent event, BlockPos pos) {
+        BlockState state = mc.world.getBlockState(pos);
+        VoxelShape shape = state.getOutlineShape(mc.world, pos);
+        if (shape == null || shape.isEmpty()) return;
+
+        Box orig = shape.getBoundingBox();
+        double x1 = pos.getX() + orig.minX;
+        double y1 = pos.getY() + orig.minY;
+        double z1 = pos.getZ() + orig.minZ;
+        double x2 = pos.getX() + orig.maxX;
+        double y2 = pos.getY() + orig.maxY;
+        double z2 = pos.getZ() + orig.maxZ;
+
+        event.renderer.box(x1, y1, z1, x2, y2, z2, boxNormalColor.get(), boxNormalLineColor.get(), shapeMode.get(), 0);
+    }
+
+    @EventHandler
+    private void onRender2D(Render2DEvent event) {
+        if (!showBreakerName.get() && !showProgress.get()) return;
+
+        TextRenderer renderer = TextRenderer.get();
+        for (BreakState state : trackedBlocks.values()) {
+            PlayerEntity player = (PlayerEntity) mc.world.getEntityById(state.entityId);
+            if (player == null) continue;
+
+            renderBillboardText2D(renderer, state, player);
+        }
+    }
+
+    private void renderBillboardText2D(TextRenderer renderer, BreakState state, PlayerEntity player) {
+        BlockPos blockPos = state.pos;
+
+        String name = player.getName().getString();
+
+        SettingColor textColor;
+        if (enemyNameColorEnable.get() && Enemies.get().isEnemy(player)) {
+            textColor = enemyNameColor.get();
+        } else if (friendNameColorEnable.get() && Friends.get().isFriend(player)) {
+            textColor = friendNameColor.get();
+        } else {
+            textColor = nameColor.get();
+        }
+
+        String progressText = "";
+        SettingColor progressColorToUse = progressColor.get();
+
+        if (state.specialState != null) {
+            progressText = state.specialState;
+            progressColorToUse = state.specialState.equals("Air") ? airTextColor.get() :
+                state.specialState.equals("Instant") ? instantTextColor.get() :
+                    progressColor.get();
+        } else if (showProgress.get()) {
+            double progress = state.smoothProgress;
+            if (progress >= 1.0) {
+                progressText = "100%";
+                progressColorToUse = progressDoneColor.get();
+            } else {
+                progressText = String.format("%.0f%%", progress * 100);
+                progressColorToUse = progressColor.get();
+            }
+        }
+
+        Vec3d blockCenter = new Vec3d(blockPos.getX() + 0.5, blockPos.getY() + 0.5, blockPos.getZ() + 0.5);
+
+        if (!progressText.isEmpty()) {
+            pos.set(blockCenter.x, blockCenter.y + 0.7, blockCenter.z);
+            if (NametagUtils.to2D(pos, progressScale.get())) {
+                renderer.begin(progressScale.get(), false, true);
+                double width = renderer.getWidth(progressText);
+                renderer.render(progressText, pos.x - width / 2, pos.y - 5, progressColorToUse, true);
+                renderer.end();
+            }
+        }
+
+        if (showBreakerName.get()) {
+            double nameY = progressText.isEmpty() ? blockCenter.y + 0.3 : blockCenter.y + 0.2;
+            pos.set(blockCenter.x, nameY, blockCenter.z);
+            if (NametagUtils.to2D(pos, nameScale.get())) {
+                renderer.begin(nameScale.get(), false, true);
+                double width = renderer.getWidth(name);
+                renderer.render(name, pos.x - width / 2, pos.y + 5, textColor, true);
+                renderer.end();
+            }
+        }
+    }
+
+    @Override
+    public String getInfoString() {
+        return "Tracking: " + trackedBlocks.size();
     }
 }

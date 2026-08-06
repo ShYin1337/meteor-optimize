@@ -3,11 +3,11 @@
  * Copyright (c) Meteor Development.
  */
 
-package meteordevelopment.meteorclient.gui.themes.meteor.widgets.pressable;
+package meteordevelopment.meteorclient.gui.themes.ShYin.widgets.pressable;
 
 import meteordevelopment.meteorclient.gui.renderer.GuiRenderer;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorGuiTheme;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorWidget;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorGuiTheme;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorWidget;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WPlus;
 
 public class WMeteorPlus extends WPlus implements MeteorWidget {

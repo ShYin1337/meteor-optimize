@@ -10,6 +10,7 @@ import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.config.Config;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
@@ -147,6 +148,36 @@ public class Tracers extends Module {
 
     // Colors
 
+    // ---- 新增敌人/好友颜色 ----
+    private final Setting<SettingColor> friendColor = sgColors.add(new ColorSetting.Builder()
+        .name("friend-color")
+        .description("Color for friends.")
+        .defaultValue(new SettingColor(0, 255, 0, 127))
+        .build()
+    );
+
+    private final Setting<Boolean> friendColorEnable = sgColors.add(new BoolSetting.Builder()
+        .name("friend-color-enable")
+        .description("Enable friend color override.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<SettingColor> enemyColor = sgColors.add(new ColorSetting.Builder()
+        .name("enemy-color")
+        .description("Color for enemies.")
+        .defaultValue(new SettingColor(255, 0, 0, 127))
+        .build()
+    );
+
+    private final Setting<Boolean> enemyColorEnable = sgColors.add(new BoolSetting.Builder()
+        .name("enemy-color-enable")
+        .description("Enable enemy color override.")
+        .defaultValue(true)
+        .build()
+    );
+    // -----------------------------
+
     public final Setting<Boolean> distance = sgColors.add(new BoolSetting.Builder()
         .name("distance-colors")
         .description("Changes the color of tracers depending on distance.")
@@ -154,13 +185,7 @@ public class Tracers extends Module {
         .build()
     );
 
-    public final Setting<Boolean> friendOverride = sgColors.add(new BoolSetting.Builder()
-        .name("show-friend-colors")
-        .description("Whether or not to override the distance color of friends with the friend color.")
-        .defaultValue(true)
-        .visible(() -> distance.get() && !ignoreFriends.get())
-        .build()
-    );
+    // 移除 friendOverride，因为我们现在有独立的 friendColor
 
     private final Setting<SettingColor> playersColor = sgColors.add(new ColorSetting.Builder()
         .name("players-colors")
@@ -218,31 +243,37 @@ public class Tracers extends Module {
     }
 
     private boolean shouldBeIgnored(Entity entity) {
-        return !PlayerUtils.isWithin(entity, maxDist.get()) || (!Modules.get().isActive(Freecam.class) && entity == mc.player) || !entities.get().contains(entity.getType()) || (ignoreSelf.get() && entity == mc.player) || (ignoreFriends.get() && entity instanceof PlayerEntity && Friends.get().isFriend((PlayerEntity) entity)) || (!showInvis.get() && entity.isInvisible()) | !EntityUtils.isInRenderDistance(entity);
+        return !PlayerUtils.isWithin(entity, maxDist.get()) || (!Modules.get().isActive(Freecam.class) && entity == mc.player) || !entities.get().contains(entity.getType()) || (ignoreSelf.get() && entity == mc.player) || (ignoreFriends.get() && entity instanceof PlayerEntity && Friends.get().isFriend((PlayerEntity) entity)) || (!showInvis.get() && entity.isInvisible()) || !EntityUtils.isInRenderDistance(entity);
     }
 
     private Color getEntityColor(Entity entity) {
-        Color color;
-
-        if (distance.get()) {
-            if (friendOverride.get() && entity instanceof PlayerEntity && Friends.get().isFriend((PlayerEntity) entity)) {
-                color = Config.get().friendColor.get();
+        // ---- 优先检查敌人/好友 ----
+        if (entity instanceof PlayerEntity player) {
+            if (enemyColorEnable.get() && Enemies.get().isEnemy(player)) {
+                return new Color(enemyColor.get());
             }
-            else color = EntityUtils.getColorFromDistance(entity);
+            if (friendColorEnable.get() && Friends.get().isFriend(player)) {
+                return new Color(friendColor.get());
+            }
         }
-        else if (entity instanceof PlayerEntity) {
-            color = PlayerUtils.getPlayerColor(((PlayerEntity) entity), playersColor.get());
-        }
-        else {
-            color = switch (entity.getType().getSpawnGroup()) {
-                case CREATURE -> animalsColor.get();
-                case WATER_AMBIENT, WATER_CREATURE, UNDERGROUND_WATER_CREATURE, AXOLOTLS -> waterAnimalsColor.get();
-                case MONSTER -> monstersColor.get();
-                case AMBIENT -> ambientColor.get();
-                default -> miscColor.get();
-            };
-        }
+        // -----------------------------
 
+        Color color;
+        if (distance.get()) {
+            color = EntityUtils.getColorFromDistance(entity);
+        } else {
+            if (entity instanceof PlayerEntity) {
+                color = PlayerUtils.getPlayerColor(((PlayerEntity) entity), playersColor.get());
+            } else {
+                color = switch (entity.getType().getSpawnGroup()) {
+                    case CREATURE -> animalsColor.get();
+                    case WATER_AMBIENT, WATER_CREATURE, UNDERGROUND_WATER_CREATURE, AXOLOTLS -> waterAnimalsColor.get();
+                    case MONSTER -> monstersColor.get();
+                    case AMBIENT -> ambientColor.get();
+                    default -> miscColor.get();
+                };
+            }
+        }
         return new Color(color);
     }
 

@@ -1,12 +1,8 @@
-/*
- * This file is part of the Meteor Client distribution (https://github.com/MeteorDevelopment/meteor-client).
- * Copyright (c) Meteor Development.
- */
-
 package meteordevelopment.meteorclient.systems.enemies;
 
 import com.mojang.util.UndashedUuid;
 import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.utils.misc.ISerializable;
 import meteordevelopment.meteorclient.utils.network.FailedHttpResponse;
 import meteordevelopment.meteorclient.utils.network.Http;
@@ -23,7 +19,7 @@ import java.util.UUID;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
-public class Enemy implements ISerializable<meteordevelopment.meteorclient.systems.enemies.Enemy>, Comparable<meteordevelopment.meteorclient.systems.enemies.Enemy> {
+public class Enemy implements ISerializable<Enemy>, Comparable<Enemy> {
     public volatile String name;
     private volatile @Nullable UUID id;
     private volatile @Nullable PlayerHeadTexture headTexture;
@@ -38,6 +34,7 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
     public Enemy(PlayerEntity player) {
         this(player.getName().getString(), player.getUuid());
     }
+
     public Enemy(String name) {
         this(name, null);
     }
@@ -46,25 +43,30 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
         return name;
     }
 
+    public UUID getId() {
+        return id;
+    }
+
     public PlayerHeadTexture getHead() {
         return headTexture != null ? headTexture : PlayerHeadUtils.STEVE_HEAD;
     }
 
     public void updateInfo() {
+        if (Friends.get().get(name) != null) return;
+
         updating = true;
-        HttpResponse<meteordevelopment.meteorclient.systems.enemies.Enemy.APIResponse> res = null;
+        HttpResponse<APIResponse> res = null;
 
         if (id != null) {
             res = Http.get("https://sessionserver.mojang.com/session/minecraft/profile/" + UndashedUuid.toString(id))
-                .exceptionHandler(e -> MeteorClient.LOG.error("Error while trying to connect session server for friend '{}'", name))
-                .sendJsonResponse(meteordevelopment.meteorclient.systems.enemies.Enemy.APIResponse.class);
+                .exceptionHandler(e -> MeteorClient.LOG.error("Error while trying to connect session server for enemy '{}'", name))
+                .sendJsonResponse(APIResponse.class);
         }
 
-        // Fallback to name-based lookup
         if (res == null || res.statusCode() != 200) {
             res = Http.get("https://api.mojang.com/users/profiles/minecraft/" + name)
                 .exceptionHandler(e -> MeteorClient.LOG.error("Error while trying to update info for enemy '{}'", name))
-                .sendJsonResponse(meteordevelopment.meteorclient.systems.enemies.Enemy.APIResponse.class);
+                .sendJsonResponse(APIResponse.class);
         }
 
         if (res != null && res.statusCode() == 200) {
@@ -75,10 +77,7 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
             mc.execute(() -> {
                 if (head != null) headTexture = new PlayerHeadTexture(head, true);
             });
-        }
-
-        // cracked accounts shouldn't be assigned ids
-        else if (!(res instanceof FailedHttpResponse)) {
+        } else if (!(res instanceof FailedHttpResponse)) {
             id = null;
         }
 
@@ -92,15 +91,26 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
     @Override
     public NbtCompound toTag() {
         NbtCompound tag = new NbtCompound();
-
         tag.putString("name", name);
         if (id != null) tag.putString("id", UndashedUuid.toString(id));
-
         return tag;
     }
 
     @Override
-    public meteordevelopment.meteorclient.systems.enemies.Enemy fromTag(NbtCompound tag) {
+    public Enemy fromTag(NbtCompound tag) {
+        if (tag.contains("name")) {
+            name = tag.getString("name").orElse("");
+        }
+        if (tag.contains("id")) {
+            String uuidStr = tag.getString("id").orElse(null);
+            if (uuidStr != null && !uuidStr.isBlank()) {
+                try {
+                    id = UndashedUuid.fromStringLenient(uuidStr);
+                } catch (IllegalArgumentException ignored) {
+                    id = null;
+                }
+            }
+        }
         return this;
     }
 
@@ -108,8 +118,8 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
     public boolean equals(Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
-        meteordevelopment.meteorclient.systems.enemies.Enemy friend = (meteordevelopment.meteorclient.systems.enemies.Enemy) o;
-        return Objects.equals(name, friend.name);
+        Enemy enemy = (Enemy) o;
+        return Objects.equals(name, enemy.name);
     }
 
     @Override
@@ -118,8 +128,8 @@ public class Enemy implements ISerializable<meteordevelopment.meteorclient.syste
     }
 
     @Override
-    public int compareTo(@NotNull meteordevelopment.meteorclient.systems.enemies.Enemy friend) {
-        return name.compareToIgnoreCase(friend.name);
+    public int compareTo(@NotNull Enemy enemy) {
+        return name.compareToIgnoreCase(enemy.name);
     }
 
     private static class APIResponse {

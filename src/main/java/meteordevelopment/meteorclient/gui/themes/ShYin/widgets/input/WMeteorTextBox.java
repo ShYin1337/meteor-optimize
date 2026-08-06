@@ -3,12 +3,12 @@
  * Copyright (c) Meteor Development.
  */
 
-package meteordevelopment.meteorclient.gui.themes.meteor.widgets.input;
+package meteordevelopment.meteorclient.gui.themes.ShYin.widgets.input;
 
 import meteordevelopment.meteorclient.gui.renderer.GuiRenderer;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorGuiTheme;
-import meteordevelopment.meteorclient.gui.themes.meteor.MeteorWidget;
-import meteordevelopment.meteorclient.gui.themes.meteor.widgets.WMeteorLabel;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorGuiTheme;
+import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorWidget;
+import meteordevelopment.meteorclient.gui.themes.ShYin.widgets.WMeteorLabel;
 import meteordevelopment.meteorclient.gui.utils.CharFilter;
 import meteordevelopment.meteorclient.gui.widgets.WWidget;
 import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
