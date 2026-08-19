@@ -13,10 +13,10 @@ import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
-import meteordevelopment.meteorclient.utils.entity.fakeplayer.FakePlayerEntity;
 import meteordevelopment.meteorclient.utils.player.*;
 import meteordevelopment.meteorclient.utils.world.TickRate;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
@@ -60,14 +60,14 @@ public class KillAura extends Module {
     private final Setting<RotationMode> rotation = sgGeneral.add(new EnumSetting.Builder<RotationMode>()
         .name("rotate")
         .description("How to rotate towards the target.")
-        .defaultValue(RotationMode.None)
+        .defaultValue(RotationMode.Vanilla)
         .build()
     );
 
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
         .name("attack-range")
         .description("Attack range (we think you shouldn't set this to 3.000, as it can cause GrimAC to report reach when turning too fast)")
-        .defaultValue(2.7)
+        .defaultValue(2.97)
         .min(0)
         .sliderMax(3)
         .build()
@@ -131,6 +131,23 @@ public class KillAura extends Module {
         .build()
     );
 
+    private final Setting<Double> fov = sgTargeting.add(new DoubleSetting.Builder()
+        .name("fov")
+        .description("Attack FOV (0-180). Actual search angle is 2x this value.")
+        .defaultValue(180)
+        .min(0)
+        .max(180)
+        .sliderRange(0, 180)
+        .build()
+    );
+
+    private final Setting<Boolean> ignoreInvisible = sgTargeting.add(new BoolSetting.Builder()
+        .name("ignore-invisible")
+        .description("Does not attack invisible entities (e.g., players under invisibility potion effect).")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Set<EntityType<?>>> entities = sgTargeting.add(new EntityTypeListSetting.Builder()
         .name("entities")
         .description("Entities to attack.")
@@ -149,7 +166,7 @@ public class KillAura extends Module {
     private final Setting<Boolean> tpsSync = sgTiming.add(new BoolSetting.Builder()
         .name("TPS-sync")
         .description("Syncs attack delay with server TPS.")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
@@ -173,7 +190,7 @@ public class KillAura extends Module {
     private final Setting<Boolean> preferCriticals = sgTiming.add(new BoolSetting.Builder()
         .name("prefer-criticals")
         .description("Should we delay this attack when the Y coordinate rises?")
-        .defaultValue(false)
+        .defaultValue(true)
         .build()
     );
 
@@ -207,17 +224,69 @@ public class KillAura extends Module {
         Rotations.stopLooking();
         stopAttacking();
         targets.clear();
+
+        // ---- 重置所有快捷栏按键状态 ----
+        if (mc.options != null) {
+            for (int i = 0; i < 9; i++) {
+                mc.options.hotbarKeys[i].setPressed(false);
+            }
+        }
+    }
+
+    // ---- 统一的实体过滤方法 ----
+    private boolean isValidTarget(Entity entity) {
+        // 排除自己
+        if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
+
+        // 存活检查
+        if ((entity instanceof LivingEntity living && living.isDead()) || !entity.isAlive()) return false;
+
+        // 友好检查
+        if (entity instanceof PlayerEntity player && !Friends.get().shouldAttack(player)) return false;
+
+        // 实体类型检查
+        if (!entities.get().contains(entity.getType())) return false;
+
+        // 隐身检查
+        if (ignoreInvisible.get() && entity.isInvisible()) return false;
+
+        // FOV检查
+        if (!isWithinFov(entity)) return false;
+
+        // 距离检查
+        Box hitbox = entity.getBoundingBox();
+        if (!PlayerUtils.isWithin(
+            MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
+            MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
+            MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
+            range.get()
+        )) return false;
+
+        return true;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        // ---- 整合 OneTapHotbar：单次触发快捷栏切换 ----
+        if (mc.player != null) {
+            for (int i = 0; i < 9; i++) {
+                KeyBinding key = mc.options.hotbarKeys[i];
+                if (key.isPressed()) {
+                    mc.player.getInventory().setSelectedSlot(i);
+                    key.setPressed(false);
+                    break;
+                }
+            }
+        }
+
+        // ---- 原有 KillAura 逻辑 ----
         if (!isValidGameState()) {
             stopAttacking();
             return;
         }
 
         targets.clear();
-        TargetUtils.getList(targets, this::entityCheck, SortPriority.ClosestAngle, maxTargets);
+        TargetUtils.getList(targets, this::isValidTarget, SortPriority.ClosestAngle, maxTargets);
         if (targets.isEmpty()) {
             stopAttacking();
             return;
@@ -315,12 +384,11 @@ public class KillAura extends Module {
         } else {
             if (onlyOnLook.get()) {
                 if (ignoreWallsOnLook.get()) {
-                    // 射线穿透方块检测
                     Entity best = getBestLookTarget();
                     if (best != null) attack(best);
                 } else {
                     Entity looked = mc.targetedEntity;
-                    if (looked != null && entityCheck(looked)) {
+                    if (looked != null && isValidTarget(looked)) {
                         attack(looked);
                     }
                 }
@@ -335,13 +403,11 @@ public class KillAura extends Module {
     private Entity getBestLookTarget() {
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = start.add(look.multiply(3.0)); // 原版玩家触及距离
+        Vec3d end = start.add(look.multiply(3.0));
         Entity best = null;
         double bestDistSq = Double.MAX_VALUE;
 
         for (Entity target : targets) {
-            if (!isValidTargetSimple(target)) continue;
-
             Box box = target.getBoundingBox();
             if (box.raycast(start, end).isPresent()) {
                 double distSq = start.squaredDistanceTo(target.getX(), target.getY(), target.getZ());
@@ -352,29 +418,6 @@ public class KillAura extends Module {
             }
         }
         return best;
-    }
-
-    private boolean isValidTargetSimple(Entity entity) {
-        if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
-        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
-
-        if (!entities.get().contains(entity.getType())) return false;
-
-        // 距离检查（忽略 wallsRange，仅用 range）
-        Box hitbox = entity.getBoundingBox();
-        if (!PlayerUtils.isWithin(
-            MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
-            MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
-            MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
-            range.get()
-        )) return false;
-
-        if (entity instanceof PlayerEntity player) {
-            if (player.isCreative()) return false;
-            if (!Friends.get().shouldAttack(player)) return false;
-            if (player instanceof FakePlayerEntity fakePlayer && fakePlayer.noHit) return false;
-        }
-        return true;
     }
 
     private void attack(Entity target) {
@@ -412,26 +455,16 @@ public class KillAura extends Module {
         return mc.player.isOnGround() || mc.player.getVelocity().y < 0;
     }
 
-    private boolean entityCheck(Entity entity) {
-        if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
-        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
+    private boolean isWithinFov(Entity entity) {
+        double fovValue = fov.get();
+        if (fovValue >= 180) return true;
 
-        Box hitbox = entity.getBoundingBox();
-        if (!PlayerUtils.isWithin(
-            MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
-            MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
-            MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
-            range.get()
-        )) return false;
+        Vec3d lookVec = mc.player.getRotationVec(1.0f);
+        Vec3d toTarget = entity.getEntityPos().subtract(mc.player.getEyePos()).normalize();
+        double angleRad = Math.acos(MathHelper.clamp(lookVec.dotProduct(toTarget), -1, 1));
+        double angleDeg = Math.toDegrees(angleRad);
 
-        if (!entities.get().contains(entity.getType())) return false;
-        if (!PlayerUtils.canSeeEntity(entity) && !PlayerUtils.isWithin(entity, range.get())) return false;
-        if (entity instanceof PlayerEntity player) {
-            if (player.isCreative()) return false;
-            if (!Friends.get().shouldAttack(player)) return false;
-            if (player instanceof FakePlayerEntity fakePlayer && fakePlayer.noHit) return false;
-        }
-        return true;
+        return angleDeg <= fovValue * 2;
     }
 
     private void stopAttacking() {

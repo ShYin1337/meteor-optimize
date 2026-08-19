@@ -26,7 +26,6 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.MaceItem;
-import net.minecraft.item.TridentItem;
 import net.minecraft.registry.tag.EntityTypeTags;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.hit.HitResult;
@@ -72,6 +71,15 @@ public class AttributeSwap extends Module {
         .name("swap-back")
         .description("Swap back to the original slot after a delay.")
         .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("swap-back-delay")
+        .description("Swap back delay (tick).")
+        .defaultValue(1)
+        .range(1, 20)
+        .visible(swapBack::get)
         .build()
     );
 
@@ -258,42 +266,10 @@ public class AttributeSwap extends Module {
         .build()
     );
 
-    private final Setting<Boolean> pickaxe = sgWeapon.add(new BoolSetting.Builder()
-        .name("pickaxe")
-        .description("Works while holding a pickaxe.")
-        .defaultValue(false)
-        .visible(onlyOnWeapon::get)
-        .build()
-    );
-
-    private final Setting<Boolean> shovel = sgWeapon.add(new BoolSetting.Builder()
-        .name("shovel")
-        .description("Works while holding a shovel.")
-        .defaultValue(false)
-        .visible(onlyOnWeapon::get)
-        .build()
-    );
-
-    private final Setting<Boolean> hoe = sgWeapon.add(new BoolSetting.Builder()
-        .name("hoe")
-        .description("Works while holding a hoe.")
-        .defaultValue(false)
-        .visible(onlyOnWeapon::get)
-        .build()
-    );
-
-    private final Setting<Boolean> mace = sgWeapon.add(new BoolSetting.Builder()
-        .name("mace")
-        .description("Works while holding a mace.")
-        .defaultValue(false)
-        .visible(onlyOnWeapon::get)
-        .build()
-    );
-
-    private final Setting<Boolean> trident = sgWeapon.add(new BoolSetting.Builder()
-        .name("trident")
-        .description("Works while holding a trident.")
-        .defaultValue(false)
+    private final Setting<Boolean> spear = sgWeapon.add(new BoolSetting.Builder()
+        .name("spear")
+        .description("Works while holding a spear.")
+        .defaultValue(true)
         .visible(onlyOnWeapon::get)
         .build()
     );
@@ -309,35 +285,60 @@ public class AttributeSwap extends Module {
         awaitingBack = false;
     }
 
+    // ==================== 修改：onAttack 方法 ====================
     @EventHandler
     private void onAttack(DoAttackEvent event) {
-        if (mc.crosshairTarget.getType() == HitResult.Type.BLOCK || !canSwapByWeapon()) return;
+        if (mc.crosshairTarget.getType() == HitResult.Type.BLOCK) return;
 
+        // ---- 长矛逻辑：仅在准星未指向实体且未指向方块时触发 ----
         if (mode.get() == Mode.Smart && spearSwapping.get()) {
-            if (spearHitbox.get()) {
+            // 检查是否瞄准了实体或方块
+            boolean aimingAtEntity = mc.targetedEntity != null;
+            boolean aimingAtBlock = mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK;
+
+            // 条件1：仅当未瞄准任何东西（瞄准空气）时才触发
+            if (spearHitbox.get() && !aimingAtEntity && !aimingAtBlock) {
                 Entity target = getTargetEntity();
                 if (target != null) {
-                    if (mc.player.distanceTo(target) <= mc.player.getEntityInteractionRange() + 0.5) return;
-                    int spearSlot = getSmartSpearSlot(false);
-                    if (spearSlot != -1) {
-                        doSwap(spearSlot);
-                        return;
+                    double dist = mc.player.distanceTo(target);
+                    // 条件2：距离必须在 3 格以外且 4.5 格以内
+                    if (dist > 3.0 && dist <= 4.5) {
+                        int spearSlot = getSmartSpearSlot(false);
+                        if (spearSlot != -1) {
+                            doSwap(spearSlot);
+                            // 不返回，继续评估
+                        }
                     }
                 }
             }
 
-            // lunge spear for travelling (or when enemy isn't in spear range)
-            if (enchantLunge.get()) {
+            // Lunge：同样仅在瞄准空气时触发（用于旅行）
+            if (enchantLunge.get() && !aimingAtEntity && !aimingAtBlock) {
                 int lungeSlot = getSmartSpearSlot(true);
                 if (lungeSlot != -1) {
                     doSwap(lungeSlot);
-                    return;
+                    return; // Lunge 是特例，直接返回
                 }
             }
         }
+        // -------------------------------------------------
 
-        if (mode.get() == Mode.Smart || !swapOnMiss.get()) return;
-        doSwap(targetSlot.get() - 1);
+        // 检查 onlyOnWeapon（非长矛切换必须满足武器条件）
+        if (!canSwapByWeapon()) return;
+
+        if (mode.get() == Mode.Smart) {
+            Entity target = mc.targetedEntity;
+            if (target == null) return;
+            int smartSlot = getSmartSlot(target);
+            if (smartSlot != -1) {
+                doSwap(smartSlot);
+            }
+            return;
+        }
+
+        if (swapOnMiss.get()) {
+            doSwap(targetSlot.get() - 1);
+        }
     }
 
     @EventHandler
@@ -361,28 +362,23 @@ public class AttributeSwap extends Module {
         if (slotIndex < 0 || slotIndex > 8) return;
         int startSlot = mc.player.getInventory().getSelectedSlot();
 
-        // 切换到武器槽
         if (!InvUtils.swap(slotIndex, swapBack.get())) return;
 
-        // 如果需要切回，延迟后切回原槽位
         if (swapBack.get()) {
             new Thread(() -> {
-                Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
-                mc.execute(() -> mc.player.getInventory().setSelectedSlot(startSlot));
+                Uninterruptibles.sleepUninterruptibly(swapBackDelay.get() * 50L, TimeUnit.MILLISECONDS);
+                mc.player.getInventory().setSelectedSlot(startSlot);
             }).start();
         }
     }
 
+    // ---- 修改：canSwapByWeapon 支持长矛 ----
     private boolean canSwapByWeapon() {
         if (!onlyOnWeapon.get()) return true;
         return InvUtils.testInMainHand(item ->
             (sword.get() && item.isIn(ItemTags.SWORDS)) ||
                 (axe.get() && item.isIn(ItemTags.AXES)) ||
-                (pickaxe.get() && item.isIn(ItemTags.PICKAXES)) ||
-                (shovel.get() && item.isIn(ItemTags.SHOVELS)) ||
-                (hoe.get() && item.isIn(ItemTags.HOES)) ||
-                (mace.get() && item.getItem() instanceof MaceItem) ||
-                (trident.get() && item.getItem() instanceof TridentItem)
+                (spear.get() && item.isIn(ItemTags.SPEARS))
         );
     }
 
@@ -455,9 +451,7 @@ public class AttributeSwap extends Module {
         double closestDistance = maxDistance * maxDistance;
 
         for (Entity entity : mc.world.getOtherEntities(mc.player, box, e -> !e.isSpectator() && e.canHit())) {
-            // expanding entity's hitbox by 0.15 to simulate spear's actual hitbox margin
             Box expandedBox = entity.getBoundingBox().expand(0.150);
-
             if (expandedBox.raycast(start, end).isPresent()) {
                 double distSq = start.squaredDistanceTo(entity.getX(), entity.getY(), entity.getZ());
                 if (distSq < closestDistance) {

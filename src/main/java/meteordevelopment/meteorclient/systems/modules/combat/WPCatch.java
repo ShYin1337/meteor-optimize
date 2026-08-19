@@ -31,6 +31,7 @@ public class WPCatch extends Module {
     );
 
     private boolean hasExecuted = false;
+    private boolean isRunning = false;
 
     public WPCatch() {
         super(Categories.Combat, "WPCatch", "Quickly use Wind Charge then Ender Pearl with right-click.");
@@ -39,52 +40,67 @@ public class WPCatch extends Module {
     @Override
     public void onActivate() {
         hasExecuted = false;
+        isRunning = false;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (mc.player == null || mc.currentScreen != null || hasExecuted) return;
+        if (mc.player == null || mc.currentScreen != null || hasExecuted || isRunning) return;
 
-        hasExecuted = true;
-        slotSwitch();
-
-        // 执行完自动关闭
-        this.toggle();
-    }
-
-    private void slotSwitch() {
+        // 先检查物品是否存在，避免不必要的状态设置
         FindItemResult windCharge = InvUtils.findInHotbar(Items.WIND_CHARGE);
         FindItemResult pearl = InvUtils.findInHotbar(Items.ENDER_PEARL);
 
         if (!windCharge.found() || !pearl.found()) {
-            // 如果缺少物品，直接关闭并返回
-            this.toggle();
+            // 缺少物品，直接关闭模块
+            toggle();
             return;
         }
 
+        hasExecuted = true;
+        slotSwitch(windCharge, pearl);
+    }
+
+    private void slotSwitch(FindItemResult windCharge, FindItemResult pearl) {
+        isRunning = true;
         int startSlot = mc.player.getInventory().getSelectedSlot();
 
         new Thread(() -> {
-            // 1. 切换到末影珍珠并右键
-            mc.execute(() -> {
-                mc.player.getInventory().setSelectedSlot(pearl.slot());
-                Utils.rightClick();
-            });
-            Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
+            try {
+                // 1. 切换到末影珍珠并右键
+                mc.execute(() -> {
+                    mc.player.getInventory().setSelectedSlot(pearl.slot());
+                    Utils.rightClick();
+                });
+                Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
 
-            // 2. 切换到风弹并右键
-            mc.execute(() -> {
-                mc.player.getInventory().setSelectedSlot(windCharge.slot());
-                Utils.rightClick();
-            });
-            Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
+                // 2. 切换到风弹并右键
+                mc.execute(() -> {
+                    mc.player.getInventory().setSelectedSlot(windCharge.slot());
+                    Utils.rightClick();
+                });
+                Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
 
-            // 3. 根据 swapBack 设置决定是否返回原槽位
-            mc.execute(() -> {
-                if (swapBack.get()) {
-                    mc.player.getInventory().setSelectedSlot(startSlot);
-                }
-            });
+                // 3. 根据 swapBack 设置决定是否返回原槽位
+                mc.execute(() -> {
+                    if (swapBack.get()) {
+                        mc.player.getInventory().setSelectedSlot(startSlot);
+                    }
+                });
+            } finally {
+                // 执行完成后关闭模块
+                mc.execute(() -> {
+                    isRunning = false;
+                    toggle();
+                });
+            }
         }).start();
+    }
+
+    @Override
+    public void onDeactivate() {
+        // 确保模块关闭时重置状态
+        hasExecuted = false;
+        isRunning = false;
     }
 }

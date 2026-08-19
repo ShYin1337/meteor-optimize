@@ -6,6 +6,7 @@
 package meteordevelopment.meteorclient.systems.hud.elements;
 
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.hud.*;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
@@ -26,6 +27,7 @@ public class PlayerRadarHud extends HudElement {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgScale = settings.createGroup("Scale");
     private final SettingGroup sgBackground = settings.createGroup("Background");
+    private final SettingGroup sgColors = settings.createGroup("Colors");
 
     // General
 
@@ -72,6 +74,22 @@ public class PlayerRadarHud extends HudElement {
         .defaultValue(new SettingColor(175, 175, 175))
         .build()
     );
+
+    // ---- 新增敌人颜色设置 ----
+    private final Setting<SettingColor> enemyColor = sgColors.add(new ColorSetting.Builder()
+        .name("enemy-color")
+        .description("Color for enemies in the radar.")
+        .defaultValue(new SettingColor(255, 0, 0))
+        .build()
+    );
+
+    private final Setting<Boolean> enemyColorEnable = sgColors.add(new BoolSetting.Builder()
+        .name("enemy-color-enable")
+        .description("Enable enemy color in the radar.")
+        .defaultValue(true)
+        .build()
+    );
+    // ---------------------------------
 
     private final Setting<Alignment> alignment = sgGeneral.add(new EnumSetting.Builder<Alignment>()
         .name("alignment")
@@ -180,8 +198,17 @@ public class PlayerRadarHud extends HudElement {
             if (entity.equals(mc.player)) continue;
             if (!friends.get() && Friends.get().isFriend(entity)) continue;
 
+            // ---- 判断是否为敌人 ----
+            boolean isEnemy = Enemies.get().isEnemy(entity);
+            Color color;
+            if (isEnemy && enemyColorEnable.get()) {
+                color = enemyColor.get();
+            } else {
+                color = PlayerUtils.getPlayerColor(entity, primaryColor.get());
+            }
+            // ---------------------------------
+
             String text = entity.getName().getString();
-            Color color = PlayerUtils.getPlayerColor(entity, primaryColor.get());
             String distanceText = null;
 
             double width = renderer.textWidth(text, shadow.get(), getScale());

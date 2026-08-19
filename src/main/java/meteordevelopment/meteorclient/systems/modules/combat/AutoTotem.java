@@ -111,8 +111,11 @@ public class AutoTotem extends Module {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     private void onTick(TickEvent.Pre event) {
-        FindItemResult result = InvUtils.find(Items.TOTEM_OF_UNDYING);
-        totems = result.count();
+        // ---- 查找背包中的图腾（不包括快捷栏） ----
+        FindItemResult result = InvUtils.find(itemStack -> itemStack.getItem() == Items.TOTEM_OF_UNDYING, 9, 35);
+        // 用于统计总数（包括快捷栏和副手）的图腾数量
+        FindItemResult allResult = InvUtils.find(Items.TOTEM_OF_UNDYING);
+        totems = allResult.count();
 
         if (totems <= 0) {
             locked = false;
@@ -163,14 +166,14 @@ public class AutoTotem extends Module {
                         }
                     }
 
-                    // 如果容器中没有图腾，再检查背包
+                    // 如果容器中没有图腾，再检查背包（仅主背包，排除快捷栏）
                     if (!swapped && result.found() && result.slot() != SlotUtils.OFFHAND) {
                         // 背包中有图腾且不在副手，使用 quickSwap
                         InvUtils.quickSwap().from(result.slot()).toOffhand();
                         swapped = true;
                     }
                 } else if (isInventory) {
-                    // ---- 玩家背包：直接使用 quickSwap ----
+                    // ---- 玩家背包：直接使用 quickSwap（仅主背包，排除快捷栏） ----
                     if (result.found() && result.slot() != SlotUtils.OFFHAND) {
                         InvUtils.quickSwap().from(result.slot()).toOffhand();
                         swapped = true;
@@ -202,7 +205,12 @@ public class AutoTotem extends Module {
             locked = mode.get() == Mode.Strict || (mode.get() == Mode.Smart && (low || ely));
 
             if (locked && mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING) {
-                InvUtils.move().from(result.slot()).toOffhand();
+                // Smart/Strict 模式继续使用 move，从所有背包（包括快捷栏）拿图腾
+                // 这里保持原有行为不变
+                FindItemResult smartResult = InvUtils.find(Items.TOTEM_OF_UNDYING);
+                if (smartResult.found()) {
+                    InvUtils.move().from(smartResult.slot()).toOffhand();
+                }
             }
 
             ticks = 0;

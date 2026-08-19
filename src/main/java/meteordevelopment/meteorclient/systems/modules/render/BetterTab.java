@@ -6,12 +6,10 @@
 package meteordevelopment.meteorclient.systems.modules.render;
 
 import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.systems.config.Config;
-import meteordevelopment.meteorclient.systems.friends.Friend;
+import meteordevelopment.meteorclient.systems.enemies.Enemies;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.text.MutableText;
@@ -23,6 +21,7 @@ import net.minecraft.world.GameMode;
 public class BetterTab extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgColors = settings.createGroup("Colors");
 
     public final Setting<Integer> tabSize = sgGeneral.add(new IntSetting.Builder()
         .name("tablist-size")
@@ -42,25 +41,24 @@ public class BetterTab extends Module {
         .build()
     );
 
-    private final Setting<Boolean> self = sgGeneral.add(new BoolSetting.Builder()
-        .name("highlight-self")
-        .description("Highlights yourself in the tablist.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<SettingColor> selfColor = sgGeneral.add(new ColorSetting.Builder()
+    private final Setting<SettingColor> selfColor = sgColors.add(new ColorSetting.Builder()
         .name("self-color")
-        .description("The color to highlight your name with.")
+        .description("The color to highlight your own name with.")
         .defaultValue(new SettingColor(250, 130, 30))
-        .visible(self::get)
         .build()
     );
 
-    private final Setting<Boolean> friends = sgGeneral.add(new BoolSetting.Builder()
-        .name("highlight-friends")
-        .description("Highlights friends in the tablist.")
-        .defaultValue(true)
+    private final Setting<SettingColor> friendColor = sgColors.add(new ColorSetting.Builder()
+        .name("friend-color")
+        .description("Color for friends in the tablist.")
+        .defaultValue(new SettingColor(0, 255, 0))
+        .build()
+    );
+
+    private final Setting<SettingColor> enemyColor = sgColors.add(new ColorSetting.Builder()
+        .name("enemy-color")
+        .description("Color for enemies in the tablist.")
+        .defaultValue(new SettingColor(255, 0, 0))
         .build()
     );
 
@@ -78,25 +76,31 @@ public class BetterTab extends Module {
         .build()
     );
 
-
     public BetterTab() {
         super(Categories.Render, "better-tab", "Various improvements to the tab list.");
     }
 
     public Text getPlayerName(PlayerListEntry playerListEntry) {
         Text name;
-        Color color = null;
+        SettingColor color = null;
+        boolean isSelf = playerListEntry.getProfile().id().toString().equals(mc.player.getGameProfile().id().toString());
 
         name = playerListEntry.getDisplayName();
         if (name == null) name = Text.literal(playerListEntry.getProfile().name());
 
-        if (playerListEntry.getProfile().id().toString().equals(mc.player.getGameProfile().id().toString()) && self.get()) {
+        // ---- 颜色优先级：敌人 > 朋友 > 自己 ----
+        if (!isSelf) {
+            if (Enemies.get().isEnemy(playerListEntry)) {
+                color = enemyColor.get();
+            } else if (Friends.get().isFriend(playerListEntry)) {
+                color = friendColor.get();
+            }
+        }
+
+        if (isSelf) {
             color = selfColor.get();
         }
-        else if (friends.get() && Friends.get().isFriend(playerListEntry)) {
-            Friend friend = Friends.get().get(playerListEntry);
-            if (friend != null) color = Config.get().friendColor.get();
-        }
+        // ------------------------------------------------
 
         if (color != null) {
             String nameString = name.getString();
@@ -127,5 +131,4 @@ public class BetterTab extends Module {
 
         return name;
     }
-
 }
