@@ -14,6 +14,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
+import meteordevelopment.meteorclient.utils.player.Rotations;   // ★ 新导入
 import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
@@ -97,6 +98,17 @@ public class Scaffold extends Module {
         .name("rotate")
         .description("Rotates towards the blocks being placed.")
         .defaultValue(true)
+        .build()
+    );
+
+    // ★ 新增：转头动画时长（毫秒），默认 0 表示即时
+    private final Setting<Integer> rotateDuration = sgGeneral.add(new IntSetting.Builder()
+        .name("rotate-duration")
+        .description("Duration in milliseconds for the rotation animation (0 = instant).")
+        .defaultValue(0)
+        .min(0)
+        .sliderMax(100)
+        .visible(rotate::get)
         .build()
     );
 
@@ -185,7 +197,6 @@ public class Scaffold extends Module {
         super(Categories.Movement, "scaffold", "Automatically places blocks under you.");
     }
 
-
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (onlyOnClick.get() && !mc.options.useKey.isPressed()) return;
@@ -269,13 +280,11 @@ public class Scaffold extends Module {
             Vec3d velocity = mc.player.getVelocity();
             Box playerBox = mc.player.getBoundingBox();
             if (Streams.stream(mc.world.getBlockCollisions(mc.player, playerBox.offset(0, 1, 0))).toList().isEmpty()) {
-                // If there is no block above the player: move the player up, so he can place another block
                 if (whileMoving.get() || !PlayerUtils.isMoving()) {
                     velocity = new Vec3d(velocity.x, towerSpeed.get(), velocity.z);
                 }
                 mc.player.setVelocity(velocity);
             } else {
-                // If there is a block above the player: move the player down, so he's on top of the placed block
                 mc.player.setVelocity(velocity.x, Math.ceil(mc.player.getY()) - mc.player.getY(), velocity.z);
                 mc.player.setOnGround(true);
             }
@@ -304,19 +313,40 @@ public class Scaffold extends Module {
         return !(block instanceof FallingBlock) || !FallingBlock.canFallThrough(mc.world.getBlockState(pos));
     }
 
+    // ★ 重写的 place 方法 —— 使用 Rotations.rotate ★
     private boolean place(BlockPos bp) {
         FindItemResult item = InvUtils.findInHotbar(itemStack -> validItem(itemStack, bp));
         if (!item.found()) return false;
-
         if (item.getHand() == null && !autoSwitch.get()) return false;
 
-        if (BlockUtils.place(bp, item, rotate.get(), 50, renderSwing.get(), true)) {
-            // Render block if was placed
-            if (render.get())
-                RenderUtils.renderTickingBlock(bp.toImmutable(), sideColor.get(), lineColor.get(), shapeMode.get(), 0, 8, true, false);
-            return true;
+        // 自动切换物品
+        if (autoSwitch.get()) InvUtils.swap(item.slot(), true);
+
+        // 计算目标角度
+        double yaw = Rotations.getYaw(bp);
+        double pitch = Rotations.getPitch(bp);
+
+        // 如果需要旋转
+        if (rotate.get()) {
+            // 使用新 Rotations.rotate，优先级 100，duration 由设置控制，无 overshoot
+            Rotations.rotate(yaw, pitch, 100, false, rotateDuration.get(), () -> {
+                // 回调中执行实际放置，并关闭 BlockUtils 内部的旋转
+                boolean placed = BlockUtils.place(bp, item, false, 50, renderSwing.get(), true);
+                if (placed && render.get()) {
+                    RenderUtils.renderTickingBlock(bp.toImmutable(),
+                        sideColor.get(), lineColor.get(), shapeMode.get(), 0, 8, true, false);
+                }
+            });
+            return true; // 假设成功（实际结果在回调中）
+        } else {
+            // 不旋转时直接放置（同样关闭旋转）
+            boolean placed = BlockUtils.place(bp, item, false, 50, renderSwing.get(), true);
+            if (placed && render.get()) {
+                RenderUtils.renderTickingBlock(bp.toImmutable(),
+                    sideColor.get(), lineColor.get(), shapeMode.get(), 0, 8, true, false);
+            }
+            return placed;
         }
-        return false;
     }
 
     public enum ListMode {

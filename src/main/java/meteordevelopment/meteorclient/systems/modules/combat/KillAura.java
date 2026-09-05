@@ -265,6 +265,11 @@ public class KillAura extends Module {
         return true;
     }
 
+    // ---- 检查玩家是否在流体中 ----
+    private boolean isInFluid() {
+        return mc.player.isTouchingWater() || mc.player.isInLava() || mc.player.isSubmergedInWater();
+    }
+
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         // ---- 整合 OneTapHotbar：单次触发快捷栏切换 ----
@@ -421,7 +426,10 @@ public class KillAura extends Module {
     }
 
     private void attack(Entity target) {
-        if (preferCriticals.get() && !canCriticals()) return;
+        // ---- 流体中禁用 preferCriticals ----
+        if (preferCriticals.get() && !isInFluid() && !canCriticals()) {
+            return;
+        }
 
         if (rotation.get() == RotationMode.OnHit) {
             if (onHitBusy) return;

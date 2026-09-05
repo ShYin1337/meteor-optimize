@@ -1,3 +1,8 @@
+/*
+ * This file is part of the Meteor Client distribution (https://github.com/MeteorDevelopment/meteor-client).
+ * Copyright (c) Meteor Development.
+ */
+
 package meteordevelopment.meteorclient.utils.player;
 
 import meteordevelopment.meteorclient.MeteorClient;
@@ -96,11 +101,10 @@ public class Rotations {
         trackingPos = null;
         trackingEntity = entity;
         trackingSmoothFactor = MathHelper.clamp(smoothFactor, 0.01f, 1.0f);
-        if (!trackingInitialized) {
-            trackingCurrentYaw = mc.player.getYaw();
-            trackingCurrentPitch = mc.player.getPitch();
-            trackingInitialized = true;
-        }
+        // 重置插值起点为当前玩家实际视角
+        trackingCurrentYaw = mc.player.getYaw();
+        trackingCurrentPitch = mc.player.getPitch();
+        trackingInitialized = true;
     }
 
     // ==================== 持续跟踪：指定坐标 ====================
@@ -112,29 +116,23 @@ public class Rotations {
         trackingEntity = null;
         trackingPos = pos;
         trackingSmoothFactorPos = MathHelper.clamp(smoothFactor, 0.01f, 1.0f);
+        // 重置插值起点为当前玩家实际视角
         trackingCurrentYaw = mc.player.getYaw();
         trackingCurrentPitch = mc.player.getPitch();
         trackingInitialized = true;
     }
 
-    // ==================== 新增：持续跟踪方块 ====================
-
-    /** 看向方块中心 */
+    // ==================== 持续跟踪方块 ====================
     public static void lookAt(BlockPos pos, float smoothFactor) {
         if (pos == null) return;
         lookAt(pos.toCenterPos(), smoothFactor);
     }
 
-    /** 看向方块某一面的中心 */
     public static void lookAt(BlockPos pos, Direction face, float smoothFactor) {
         if (pos == null || face == null) return;
         lookAt(getFaceCenter(pos, face), smoothFactor);
     }
 
-    /**
-     * 看向方块某一面的中心或最近角落
-     * @param corner true 表示取最近角落，false 表示面中心
-     */
     public static void lookAt(BlockPos pos, Direction face, boolean corner, float smoothFactor) {
         if (pos == null || face == null) return;
         if (corner) {
@@ -146,19 +144,11 @@ public class Rotations {
         }
     }
 
-    /**
-     * 在方块指定面上进行射线采样，自动找到一个可见且距离在 maxDist 内的点，并开始持续跟踪。
-     * @param pos 目标方块
-     * @param face 目标面
-     * @param smoothFactor 旋转平滑度
-     * @param maxDist 最大允许距离（方块内点与眼睛的距离）
-     * @return 是否成功找到可见点并开始跟踪
-     */
     public static boolean lookAtRaytrace(BlockPos pos, Direction face, float smoothFactor, double maxDist) {
         if (pos == null || face == null) return false;
 
         Vec3d eye = mc.player.getEyePos();
-        int points = 16; // 16x16 采样
+        int points = 16;
         double step = 1.0 / (points + 1);
 
         Vec3d bestHit = null;
@@ -178,7 +168,6 @@ public class Rotations {
                 double dist = eye.distanceTo(sample);
                 if (dist > maxDist) continue;
 
-                // 射线检测：必须击中该面
                 RaycastContext ctx = new RaycastContext(eye, sample,
                     RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
                 var hit = mc.world.raycast(ctx);
@@ -201,20 +190,18 @@ public class Rotations {
         return false;
     }
 
-    /** 停止所有持续跟踪 */
     public static void stopLooking() {
         trackingEntity = null;
         trackingPos = null;
         trackingInitialized = false;
+        // 不主动重置视角，交给其他逻辑处理
     }
 
     public static boolean isTracking() {
         return trackingEntity != null || trackingPos != null;
     }
 
-    // ==================== 工具方法（面中心/角落/可见性） ====================
-
-    /** 获取方块指定面的中心点 */
+    // ==================== 工具方法 ====================
     public static Vec3d getFaceCenter(BlockPos pos, Direction face) {
         double x = pos.getX() + 0.5;
         double y = pos.getY() + 0.5;
@@ -229,7 +216,6 @@ public class Rotations {
         };
     }
 
-    /** 获取面上距离 from 最近的角落 */
     public static Vec3d getNearestCorner(BlockPos pos, Direction face, Vec3d from) {
         Vec3d[] corners = switch (face) {
             case UP -> new Vec3d[]{
@@ -282,7 +268,6 @@ public class Rotations {
         return best;
     }
 
-    /** 射线检测：从 from 到 to，是否能看到 targetBlock 的 targetFace */
     public static boolean canSee(Vec3d from, Vec3d to, BlockPos targetBlock, Direction targetFace) {
         RaycastContext ctx = new RaycastContext(from, to, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
         var hit = mc.world.raycast(ctx);
@@ -290,7 +275,7 @@ public class Rotations {
             hit.getBlockPos().equals(targetBlock) && hit.getSide() == targetFace;
     }
 
-    // ==================== 内部：每帧更新 ====================
+    // ==================== 内部更新 ====================
     @EventHandler
     private static void onRender3D(Render3DEvent event) {
         if (animating) {
@@ -411,7 +396,7 @@ public class Rotations {
         return from + diff * t;
     }
 
-    // ==================== 角度计算（不变） ====================
+    // ==================== 角度计算 ====================
     public static double getYaw(Entity entity) {
         return mc.player.getYaw() + MathHelper.wrapDegrees((float) Math.toDegrees(Math.atan2(entity.getZ() - mc.player.getZ(), entity.getX() - mc.player.getX())) - 90f - mc.player.getYaw());
     }

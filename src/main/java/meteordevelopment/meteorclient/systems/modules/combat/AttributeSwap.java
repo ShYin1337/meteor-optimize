@@ -285,45 +285,65 @@ public class AttributeSwap extends Module {
         awaitingBack = false;
     }
 
-    // ==================== 修改：onAttack 方法 ====================
     @EventHandler
     private void onAttack(DoAttackEvent event) {
         if (mc.crosshairTarget.getType() == HitResult.Type.BLOCK) return;
 
+        // ---- 破盾逻辑（不受 onlyOnWeapon 限制） ----
+        if (mode.get() == Mode.Smart && smartShieldBreak.get()) {
+            Entity target = mc.targetedEntity;
+            if (target instanceof LivingEntity living && living.isBlocking()) {
+                if (!(mc.player.getMainHandStack().getItem() instanceof AxeItem)) {
+                    int axeSlot = InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
+                    if (axeSlot != -1) {
+                        doSwap(axeSlot);
+                        return;
+                    }
+                }
+            }
+        }
+
         // ---- 长矛逻辑：仅在准星未指向实体且未指向方块时触发 ----
         if (mode.get() == Mode.Smart && spearSwapping.get()) {
-            // 检查是否瞄准了实体或方块
             boolean aimingAtEntity = mc.targetedEntity != null;
             boolean aimingAtBlock = mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK;
 
-            // 条件1：仅当未瞄准任何东西（瞄准空气）时才触发
             if (spearHitbox.get() && !aimingAtEntity && !aimingAtBlock) {
                 Entity target = getTargetEntity();
                 if (target != null) {
                     double dist = mc.player.distanceTo(target);
-                    // 条件2：距离必须在 3 格以外且 4.5 格以内
                     if (dist > 3.0 && dist <= 4.5) {
                         int spearSlot = getSmartSpearSlot(false);
                         if (spearSlot != -1) {
                             doSwap(spearSlot);
-                            // 不返回，继续评估
                         }
                     }
                 }
             }
 
-            // Lunge：同样仅在瞄准空气时触发（用于旅行）
-            if (enchantLunge.get() && !aimingAtEntity && !aimingAtBlock) {
+            if (enchantLunge.get() && !aimingAtEntity && !aimingAtBlock && !mc.player.isGliding()) {
                 int lungeSlot = getSmartSpearSlot(true);
                 if (lungeSlot != -1) {
                     doSwap(lungeSlot);
-                    return; // Lunge 是特例，直接返回
+                    return;
                 }
             }
         }
-        // -------------------------------------------------
 
-        // 检查 onlyOnWeapon（非长矛切换必须满足武器条件）
+        // ★★★★★ 新增：重锤猛击优先处理（不受 onlyOnWeapon 限制） ★★★★★
+        if (mode.get() == Mode.Smart && maceSwapping.get()) {
+            Entity target = mc.targetedEntity;
+            if (target != null && mc.player.fallDistance > 1.5) {
+                int maceSlot = getBestMaceSlot(target);
+                if (maceSlot != -1) {
+                    doSwap(maceSlot);
+                    return; // 切换后直接返回，不再执行后续普通武器切换
+                }
+            }
+        }
+        // ★★★★★ 新增结束 ★★★★★
+
+        // 检查 onlyOnWeapon（非长矛/猛击切换必须满足武器条件）
         if (!canSwapByWeapon()) return;
 
         if (mode.get() == Mode.Smart) {
@@ -372,7 +392,6 @@ public class AttributeSwap extends Module {
         }
     }
 
-    // ---- 修改：canSwapByWeapon 支持长矛 ----
     private boolean canSwapByWeapon() {
         if (!onlyOnWeapon.get()) return true;
         return InvUtils.testInMainHand(item ->
@@ -381,6 +400,55 @@ public class AttributeSwap extends Module {
                 (spear.get() && item.isIn(ItemTags.SPEARS))
         );
     }
+
+    // ★★★★★ 新增：获取最佳重锤槽位（仅用于猛击） ★★★★★
+    private int getBestMaceSlot(Entity target) {
+        int bestSlot = -1;
+        double bestScore = -Double.MAX_VALUE;
+
+        boolean isLiving = target instanceof LivingEntity;
+        double armor = isLiving ? ((LivingEntity) target).getAttributeValue(EntityAttributes.ARMOR) : 0;
+
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!(stack.getItem() instanceof MaceItem)) continue;
+
+            double score = 0;
+            // 基础重锤分数（如果启用 regularMace）
+            if (regularMace.get()) {
+                score += 40; // 基础分
+            }
+            // Density
+            if (enchantDensity.get()) {
+                int density = Utils.getEnchantmentLevel(stack, Enchantments.DENSITY);
+                if (density > 0) {
+                    score += 50 + density * mc.player.fallDistance * 2;
+                }
+            }
+            // Breach
+            if (enchantBreach.get() && isLiving && armor > 0) {
+                int breach = Utils.getEnchantmentLevel(stack, Enchantments.BREACH);
+                if (breach > 0) {
+                    score += breach * armor * 0.3;
+                }
+            }
+            // Wind Burst
+            if (enchantWindBurst.get()) {
+                int windBurst = Utils.getEnchantmentLevel(stack, Enchantments.WIND_BURST);
+                if (windBurst > 0) {
+                    score += windBurst * 20;
+                }
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+
+        return bestSlot;
+    }
+    // ★★★★★ 新增结束 ★★★★★
 
     private int getSmartSlot(Entity target) {
         ItemStack currentStack = mc.player.getMainHandStack();

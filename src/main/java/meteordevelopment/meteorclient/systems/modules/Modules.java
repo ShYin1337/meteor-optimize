@@ -394,27 +394,27 @@ public class Modules extends System<Modules> {
     private void initCombat() {
         add(new AnchorAura());
         add(new AttributeSwap());
-        add(new AutoArmor());
-        add(new AutoCity());
-        add(new AutoEXP());
+//        add(new AutoArmor());
+//        add(new AutoCity());
+//        add(new AutoEXP());
         add(new AutoLog());
         add(new AutoTotem());
-        add(new AutoTrap());
-        add(new AutoWeb());
-        add(new BowAimbot());
-        add(new BowSpam());
-        add(new Burrow());
+//        add(new AutoTrap());
+//        add(new AutoWeb());
+//        add(new BowAimbot());
+//        add(new BowSpam());
+//        add(new Burrow());
         add(new Criticals());
-        add(new CrystalAura());
+//        add(new CrystalAura());
         add(new Hitboxes());
         add(new HotbarSlotClick());
         add(new KillAura());
         add(new Offhand());
-        add(new Quiver());
+//        add(new Quiver());
         add(new RocketsLauncher());
-        add(new SelfTrap());
-        add(new SelfWeb());
-        add(new Surround());
+//        add(new SelfTrap());
+//        add(new SelfWeb());
+//        add(new Surround());
         add(new WPCatch());
     }
 
@@ -577,6 +577,7 @@ public class Modules extends System<Modules> {
         add(new SoundBlocker());
         add(new Spam());
         add(new Swarm());
+        add(new WindowCrash());
         add(new XCarry());
     }
 }
