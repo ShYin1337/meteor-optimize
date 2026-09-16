@@ -13,10 +13,8 @@ import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.misc.Pool;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.entity.Entity;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.*;
 import net.minecraft.world.RaycastContext;
 
 import java.util.ArrayList;
@@ -27,9 +25,9 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
 public class Rotations {
     private static final Pool<Rotation> rotationPool = new Pool<>(Rotation::new);
     private static final List<Rotation> rotations = new ArrayList<>();
+
     public static boolean rotating = false;
     public static boolean clientSideRotating = false;
-
     public static float serverYaw;
     public static float serverPitch;
     public static int rotationTimer;
@@ -43,15 +41,12 @@ public class Rotations {
     private static boolean animClientSide;
     private static Runnable animCallback;
 
-    // 持续跟踪 - 实体
+    // 持续跟踪状态
     private static Entity trackingEntity;
     private static float trackingSmoothFactor;
-    private static boolean trackingInitialized = false;
-    private static float trackingCurrentYaw, trackingCurrentPitch;
-
-    // 持续跟踪 - 方块点
     private static Vec3d trackingPos;
     private static float trackingSmoothFactorPos;
+    private static float trackingCurrentYaw, trackingCurrentPitch;
 
     private Rotations() {}
 
@@ -60,7 +55,7 @@ public class Rotations {
         MeteorClient.EVENT_BUS.subscribe(Rotations.class);
     }
 
-    // ==================== 原有一次性旋转接口 ====================
+    // ==================== 一次性旋转接口 ====================
     public static void rotate(double yaw, double pitch, int priority, Runnable callback) {
         rotate(yaw, pitch, priority, false, 200, 0, callback);
     }
@@ -83,6 +78,7 @@ public class Rotations {
 
     public static void rotate(double yaw, double pitch, int priority, boolean clientSide, long durationMs,
                               double yawOvershoot, Runnable callback) {
+        if (mc.player == null) return;
         Rotation rotation = rotationPool.get();
         rotation.set(yaw, pitch, priority, clientSide, durationMs, yawOvershoot, callback);
 
@@ -95,60 +91,69 @@ public class Rotations {
         if (!animating) startNextAnimation();
     }
 
-    // ==================== 持续跟踪：实体 ====================
+    // ==================== 持续跟踪：实体（瞄准碰撞箱最近表面点） ====================
     public static void lookAt(Entity entity, float smoothFactor) {
-        if (entity == null) return;
-        trackingPos = null;
-        trackingEntity = entity;
-        trackingSmoothFactor = MathHelper.clamp(smoothFactor, 0.01f, 1.0f);
-        // 重置插值起点为当前玩家实际视角
-        trackingCurrentYaw = mc.player.getYaw();
-        trackingCurrentPitch = mc.player.getPitch();
-        trackingInitialized = true;
-    }
+        if (entity == null || mc.player == null) return;
+        Vec3d eye = mc.player.getEyePos();
+        Box box = entity.getBoundingBox();
+        Vec3d targetPoint;
 
-    // ==================== 持续跟踪：指定坐标 ====================
-    public static void lookAt(Vec3d pos, float smoothFactor) {
-        if (pos == null) {
-            stopLooking();
-            return;
-        }
-        trackingEntity = null;
-        trackingPos = pos;
-        trackingSmoothFactorPos = MathHelper.clamp(smoothFactor, 0.01f, 1.0f);
-        // 重置插值起点为当前玩家实际视角
-        trackingCurrentYaw = mc.player.getYaw();
-        trackingCurrentPitch = mc.player.getPitch();
-        trackingInitialized = true;
-    }
-
-    // ==================== 持续跟踪方块 ====================
-    public static void lookAt(BlockPos pos, float smoothFactor) {
-        if (pos == null) return;
-        lookAt(pos.toCenterPos(), smoothFactor);
-    }
-
-    public static void lookAt(BlockPos pos, Direction face, float smoothFactor) {
-        if (pos == null || face == null) return;
-        lookAt(getFaceCenter(pos, face), smoothFactor);
-    }
-
-    public static void lookAt(BlockPos pos, Direction face, boolean corner, float smoothFactor) {
-        if (pos == null || face == null) return;
-        if (corner) {
-            Vec3d eye = mc.player.getEyePos();
-            Vec3d nearest = getNearestCorner(pos, face, eye);
-            if (nearest != null) lookAt(nearest, smoothFactor);
+        // 如果眼睛在碰撞箱内部，找到最近的表面点
+        if (box.contains(eye)) {
+            double minDist = Double.MAX_VALUE;
+            Vec3d best = null;
+            for (Direction dir : Direction.values()) {
+                Vec3d point;
+                double dist;
+                switch (dir) {
+                    case WEST -> {
+                        dist = eye.x - box.minX;
+                        point = new Vec3d(box.minX, MathHelper.clamp(eye.y, box.minY, box.maxY), MathHelper.clamp(eye.z, box.minZ, box.maxZ));
+                    }
+                    case EAST -> {
+                        dist = box.maxX - eye.x;
+                        point = new Vec3d(box.maxX, MathHelper.clamp(eye.y, box.minY, box.maxY), MathHelper.clamp(eye.z, box.minZ, box.maxZ));
+                    }
+                    case DOWN -> {
+                        dist = eye.y - box.minY;
+                        point = new Vec3d(MathHelper.clamp(eye.x, box.minX, box.maxX), box.minY, MathHelper.clamp(eye.z, box.minZ, box.maxZ));
+                    }
+                    case UP -> {
+                        dist = box.maxY - eye.y;
+                        point = new Vec3d(MathHelper.clamp(eye.x, box.minX, box.maxX), box.maxY, MathHelper.clamp(eye.z, box.minZ, box.maxZ));
+                    }
+                    case NORTH -> {
+                        dist = eye.z - box.minZ;
+                        point = new Vec3d(MathHelper.clamp(eye.x, box.minX, box.maxX), MathHelper.clamp(eye.y, box.minY, box.maxY), box.minZ);
+                    }
+                    case SOUTH -> {
+                        dist = box.maxZ - eye.z;
+                        point = new Vec3d(MathHelper.clamp(eye.x, box.minX, box.maxX), MathHelper.clamp(eye.y, box.minY, box.maxY), box.maxZ);
+                    }
+                    default -> { point = null; dist = Double.MAX_VALUE; }
+                }
+                if (dist < minDist) {
+                    minDist = dist;
+                    best = point;
+                }
+            }
+            targetPoint = best != null ? best : entity.getEntityPos();
         } else {
-            lookAt(pos, face, smoothFactor);
+            // 正常情况：clamp 得到最近点
+            double x = MathHelper.clamp(eye.x, box.minX, box.maxX);
+            double y = MathHelper.clamp(eye.y, box.minY, box.maxY);
+            double z = MathHelper.clamp(eye.z, box.minZ, box.maxZ);
+            targetPoint = new Vec3d(x, y, z);
         }
+
+        lookAt(targetPoint, smoothFactor);
     }
 
     public static boolean lookAtRaytrace(BlockPos pos, Direction face, float smoothFactor, double maxDist) {
-        if (pos == null || face == null) return false;
+        if (pos == null || face == null || mc.player == null) return false;
 
         Vec3d eye = mc.player.getEyePos();
-        int points = 16;
+        int points = 16; // 16x16 采样
         double step = 1.0 / (points + 1);
 
         Vec3d bestHit = null;
@@ -171,7 +176,7 @@ public class Rotations {
                 RaycastContext ctx = new RaycastContext(eye, sample,
                     RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
                 var hit = mc.world.raycast(ctx);
-                if (hit != null && hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK &&
+                if (hit != null && hit.getType() == HitResult.Type.BLOCK &&
                     hit.getBlockPos().equals(pos) && hit.getSide() == face) {
 
                     double hitDist = eye.distanceTo(hit.getPos());
@@ -190,15 +195,34 @@ public class Rotations {
         return false;
     }
 
+    // ==================== 持续跟踪：指定坐标 ====================
+    public static void lookAt(Vec3d pos, float smoothFactor) {
+        if (pos == null || mc.player == null) {
+            stopLooking();
+            return;
+        }
+        trackingEntity = null;
+        trackingPos = pos;
+        trackingSmoothFactorPos = MathHelper.clamp(smoothFactor, 0.01f, 1.0f);
+        trackingCurrentYaw = mc.player.getYaw();
+        trackingCurrentPitch = mc.player.getPitch();
+    }
+
+    // ==================== 持续跟踪：方块 ====================
+    public static void lookAt(BlockPos pos, float smoothFactor) {
+        if (pos == null) return;
+        lookAt(pos.toCenterPos(), smoothFactor);
+    }
+
+    public static void lookAt(BlockPos pos, Direction face, float smoothFactor) {
+        if (pos == null || face == null) return;
+        lookAt(getFaceCenter(pos, face), smoothFactor);
+    }
+
     public static void stopLooking() {
         trackingEntity = null;
         trackingPos = null;
-        trackingInitialized = false;
-        // 不主动重置视角，交给其他逻辑处理
-    }
-
-    public static boolean isTracking() {
-        return trackingEntity != null || trackingPos != null;
+        // 不主动重置视角
     }
 
     // ==================== 工具方法 ====================
@@ -216,68 +240,10 @@ public class Rotations {
         };
     }
 
-    public static Vec3d getNearestCorner(BlockPos pos, Direction face, Vec3d from) {
-        Vec3d[] corners = switch (face) {
-            case UP -> new Vec3d[]{
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ()),
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ() + 1),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1)
-            };
-            case DOWN -> new Vec3d[]{
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ() + 1),
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ() + 1)
-            };
-            case NORTH -> new Vec3d[]{
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ())
-            };
-            case SOUTH -> new Vec3d[]{
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ() + 1),
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ() + 1),
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ() + 1),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1)
-            };
-            case WEST -> new Vec3d[]{
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX(), pos.getY(), pos.getZ() + 1),
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ()),
-                new Vec3d(pos.getX(), pos.getY() + 1, pos.getZ() + 1)
-            };
-            case EAST -> new Vec3d[]{
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY(), pos.getZ() + 1),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ()),
-                new Vec3d(pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1)
-            };
-        };
-
-        Vec3d best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (Vec3d corner : corners) {
-            double d = from.distanceTo(corner);
-            if (d < bestDist) {
-                bestDist = d;
-                best = corner;
-            }
-        }
-        return best;
-    }
-
-    public static boolean canSee(Vec3d from, Vec3d to, BlockPos targetBlock, Direction targetFace) {
-        RaycastContext ctx = new RaycastContext(from, to, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
-        var hit = mc.world.raycast(ctx);
-        return hit != null && hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK &&
-            hit.getBlockPos().equals(targetBlock) && hit.getSide() == targetFace;
-    }
-
     // ==================== 内部更新 ====================
     @EventHandler
     private static void onRender3D(Render3DEvent event) {
+        if (mc.player == null) return;
         if (animating) {
             processAnimation();
         } else if (trackingEntity != null || trackingPos != null) {
@@ -360,7 +326,7 @@ public class Rotations {
     private static void startNextAnimation() {
         if (rotations.isEmpty()) return;
 
-        Rotation next = rotations.remove(0);
+        Rotation next = rotations.removeFirst();
         animStartYaw = mc.player.getYaw();
         animStartPitch = mc.player.getPitch();
 
@@ -368,7 +334,7 @@ public class Rotations {
         float rawTargetPitch = (float) next.pitch;
         if (next.yawOvershoot != 0) {
             float diff = MathHelper.wrapDegrees(rawTargetYaw - animStartYaw);
-            rawTargetYaw = animStartYaw + diff + (float)Math.copySign(next.yawOvershoot, diff);
+            rawTargetYaw = animStartYaw + diff + (float) Math.copySign(next.yawOvershoot, diff);
         }
 
         animTargetYaw = rawTargetYaw;
@@ -398,14 +364,17 @@ public class Rotations {
 
     // ==================== 角度计算 ====================
     public static double getYaw(Entity entity) {
+        if (mc.player == null) return 0;
         return mc.player.getYaw() + MathHelper.wrapDegrees((float) Math.toDegrees(Math.atan2(entity.getZ() - mc.player.getZ(), entity.getX() - mc.player.getX())) - 90f - mc.player.getYaw());
     }
 
     public static double getYaw(Vec3d pos) {
+        if (mc.player == null) return 0;
         return mc.player.getYaw() + MathHelper.wrapDegrees((float) Math.toDegrees(Math.atan2(pos.getZ() - mc.player.getZ(), pos.getX() - mc.player.getX())) - 90f - mc.player.getYaw());
     }
 
     public static double getPitch(Vec3d pos) {
+        if (mc.player == null) return 0;
         double diffX = pos.getX() - mc.player.getX();
         double diffY = pos.getY() - (mc.player.getY() + mc.player.getEyeHeight(mc.player.getPose()));
         double diffZ = pos.getZ() - mc.player.getZ();
@@ -414,6 +383,7 @@ public class Rotations {
     }
 
     public static double getPitch(Entity entity, Target target) {
+        if (mc.player == null) return 0;
         double y;
         if (target == Target.Head) y = entity.getEyeY();
         else if (target == Target.Body) y = entity.getY() + entity.getHeight() / 2;
@@ -431,10 +401,12 @@ public class Rotations {
     }
 
     public static double getYaw(BlockPos pos) {
+        if (mc.player == null) return 0;
         return mc.player.getYaw() + MathHelper.wrapDegrees((float) Math.toDegrees(Math.atan2(pos.getZ() + 0.5 - mc.player.getZ(), pos.getX() + 0.5 - mc.player.getX())) - 90f - mc.player.getYaw());
     }
 
     public static double getPitch(BlockPos pos) {
+        if (mc.player == null) return 0;
         double diffX = pos.getX() + 0.5 - mc.player.getX();
         double diffY = pos.getY() + 0.5 - (mc.player.getY() + mc.player.getEyeHeight(mc.player.getPose()));
         double diffZ = pos.getZ() + 0.5 - mc.player.getZ();

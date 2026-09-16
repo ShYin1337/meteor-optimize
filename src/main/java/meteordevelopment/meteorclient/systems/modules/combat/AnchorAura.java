@@ -156,7 +156,15 @@ public class AnchorAura extends Module {
                 }
                 if (findAndPrepareAction()) {
                     float smooth = rotationSpeed.get() / 10f;
-                    Rotations.lookAt(aimPoint, smooth);
+                    // ★ 放置新锚时使用 lookAtRaytrace 精确瞄准支撑面 ★
+                    if (placingNew && supportPos != null && placeFace != null) {
+                        if (!Rotations.lookAtRaytrace(supportPos, placeFace, smooth, placeRange.get())) {
+                            // 如果 ray trace 失败，回退到普通 lookAt
+                            Rotations.lookAt(aimPoint, smooth);
+                        }
+                    } else {
+                        Rotations.lookAt(aimPoint, smooth);
+                    }
                     retryTimer = 5;
                     if (placingNew) {
                         state = State.PLACE_ANCHOR;
@@ -209,6 +217,7 @@ public class AnchorAura extends Module {
                 if (mc.world.getBlockState(currentPos).getBlock() == Blocks.RESPAWN_ANCHOR) {
                     state = State.CHARGE_ANCHOR;
                     chargeTimer = chargeDelay.get();
+                    // 充电后继续使用 aimPoint 瞄准锚本身
                     Rotations.lookAt(aimPoint, rotationSpeed.get() / 10f);
                     retryTimer = 3;
                 } else {
@@ -352,7 +361,6 @@ public class AnchorAura extends Module {
                         if (info == null) continue;
                         float selfDmg = DamageUtils.anchorDamage(mc.player, pos.toCenterPos());
                         float targetDmg = DamageUtils.anchorDamage(target, pos.toCenterPos());
-                        // 反自杀：若自伤超过当前血量，放弃该位置
                         if (targetDmg < minDamage.get() || selfDmg > maxSelfDamage.get() || selfDmg >= playerHealth) continue;
                         if (targetDmg > bestPlaceDmg) {
                             bestPlaceDmg = targetDmg;

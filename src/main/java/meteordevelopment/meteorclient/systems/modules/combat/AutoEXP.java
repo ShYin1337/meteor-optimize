@@ -290,9 +290,6 @@ public class AutoEXP extends Module {
                         // 必须在玩家前方
                         if (toTarget.dotProduct(lookVec) < 0) continue;
 
-                        // 射线检测（使用 Rotations.canSee）
-                        if (!Rotations.canSee(eyePos, faceCenter, pos.toImmutable(), face)) continue;
-
                         double dist = eyePos.distanceTo(faceCenter);
                         if (dist < bestDist) {
                             bestDist = dist;

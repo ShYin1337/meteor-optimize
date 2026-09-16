@@ -38,7 +38,7 @@ public class KillAura extends Module {
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgTiming    = settings.createGroup("Timing");
 
-    private int maxTargets = 1;
+    private static final int MAX_TARGETS = 1;
 
     // 设置项
     private final Setting<AttackItems> attackWhenHolding = sgGeneral.add(new EnumSetting.Builder<AttackItems>()
@@ -207,6 +207,7 @@ public class KillAura extends Module {
     public static int previousSlot;
 
     private boolean onHitBusy = false;
+    private int risingTicks = 0;
 
     public KillAura() {
         super(Categories.Combat, "kill-aura", "Attacks specified entities around you.");
@@ -217,6 +218,7 @@ public class KillAura extends Module {
         previousSlot = -1;
         swapped = false;
         onHitBusy = false;
+        risingTicks = 0;
     }
 
     @Override
@@ -235,6 +237,9 @@ public class KillAura extends Module {
 
     // ---- 统一的实体过滤方法 ----
     private boolean isValidTarget(Entity entity) {
+        // 空引用保护
+        if (mc.player == null || mc.getCameraEntity() == null) return false;
+
         // 排除自己
         if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
 
@@ -250,37 +255,45 @@ public class KillAura extends Module {
         // 隐身检查
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
 
-        // FOV检查
+        // 视野角度检查
         if (!isWithinFov(entity)) return false;
 
         // 距离检查
         Box hitbox = entity.getBoundingBox();
-        if (!PlayerUtils.isWithin(
+        return PlayerUtils.isWithin(
             MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
             MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
             MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
             range.get()
-        )) return false;
-
-        return true;
-    }
-
-    // ---- 检查玩家是否在流体中 ----
-    private boolean isInFluid() {
-        return mc.player.isTouchingWater() || mc.player.isInLava() || mc.player.isSubmergedInWater();
+        );
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        // ---- 基础空引用检查 ----
+        if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.options == null) {
+            return;
+        }
+
+        // ---- 追踪上升持续时间 ----
+        // fallDistance > 0 表示正在下落，重置
+        // !isOnGround 且 fallDistance == 0 表示正在上升，累加
+        // 在地面时重置
+        if (mc.player.fallDistance > 0) {
+            risingTicks = 0;
+        } else if (!mc.player.isOnGround()) {
+            risingTicks++;
+        } else {
+            risingTicks = 0;
+        }
+
         // ---- 整合 OneTapHotbar：单次触发快捷栏切换 ----
-        if (mc.player != null) {
-            for (int i = 0; i < 9; i++) {
-                KeyBinding key = mc.options.hotbarKeys[i];
-                if (key.isPressed()) {
-                    mc.player.getInventory().setSelectedSlot(i);
-                    key.setPressed(false);
-                    break;
-                }
+        for (int i = 0; i < 9; i++) {
+            KeyBinding key = mc.options.hotbarKeys[i];
+            if (key.isPressed()) {
+                mc.player.getInventory().setSelectedSlot(i);
+                key.setPressed(false);
+                break;
             }
         }
 
@@ -291,7 +304,7 @@ public class KillAura extends Module {
         }
 
         targets.clear();
-        TargetUtils.getList(targets, this::isValidTarget, SortPriority.ClosestAngle, maxTargets);
+        TargetUtils.getList(targets, this::isValidTarget, SortPriority.ClosestAngle, MAX_TARGETS);
         if (targets.isEmpty()) {
             stopAttacking();
             return;
@@ -314,12 +327,14 @@ public class KillAura extends Module {
     }
 
     private boolean isValidGameState() {
+        if (mc.player == null || mc.interactionManager == null) return false;
         return mc.player.isAlive()
             && PlayerUtils.getGameMode() != GameMode.SPECTATOR
             && !(pauseOnUse.get() && (mc.interactionManager.isBreakingBlock() || mc.player.isUsingItem()));
     }
 
     private void performAutoSwitch() {
+        if (mc.player == null) return;
         if (!autoSwitch.get()) return;
 
         FindItemResult weaponResult = new FindItemResult(mc.player.getInventory().getSelectedSlot(), -1);
@@ -346,6 +361,7 @@ public class KillAura extends Module {
     }
 
     private void handleRotations(Entity target) {
+        if (mc.player == null) return;
         switch (rotation.get()) {
             case Vanilla -> {
                 if (onlyOnFall.get() && !(mc.player.fallDistance > 1.5f)) {
@@ -355,12 +371,12 @@ public class KillAura extends Module {
                 float smooth = MathHelper.clamp(rotationSpeed.get() / 10f, 0.1f, 1.0f);
                 Rotations.lookAt(target, smooth);
             }
-            case OnHit -> Rotations.stopLooking();
-            case None -> Rotations.stopLooking();
+            case OnHit, None -> Rotations.stopLooking();
         }
     }
 
     private boolean delayCheck() {
+        if (mc.player == null) return false;
         if (mc.player.fallDistance > 1.5f) return true;
 
         if (switchTimer > 0) {
@@ -382,6 +398,7 @@ public class KillAura extends Module {
     }
 
     private void performAttacks() {
+        if (mc.player == null) return;
         if (rotation.get() == RotationMode.OnHit) {
             if (!targets.isEmpty() && !onHitBusy) {
                 attack(targets.getFirst());
@@ -406,6 +423,7 @@ public class KillAura extends Module {
     }
 
     private Entity getBestLookTarget() {
+        if (mc.player == null) return null;
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
         Vec3d end = start.add(look.multiply(3.0));
@@ -426,9 +444,15 @@ public class KillAura extends Module {
     }
 
     private void attack(Entity target) {
-        // ---- 流体中禁用 preferCriticals ----
-        if (preferCriticals.get() && !isInFluid() && !canCriticals()) {
-            return;
+        if (mc.player == null || mc.interactionManager == null) return;
+
+        if (preferCriticals.get()
+            && !mc.player.isClimbing()
+            && !mc.player.isInFluid()
+            && !mc.player.isRiding()
+            && mc.player.fallDistance <= 0.0F) {
+            boolean forceAttack = mc.player.isOnGround() || risingTicks > 10;
+            if (!forceAttack) return;
         }
 
         if (rotation.get() == RotationMode.OnHit) {
@@ -444,13 +468,12 @@ public class KillAura extends Module {
             long duration = Math.max(1, (11 - rotationSpeed.get()) * 20L);
 
             Rotations.rotate(targetYaw, targetPitch, 100, true, duration, overShoot.get(), () -> {
+                if (mc.player == null || mc.interactionManager == null) return;
                 mc.interactionManager.attackEntity(mc.player, target);
                 mc.player.swingHand(Hand.MAIN_HAND);
                 hitTimer = 0;
 
-                Rotations.rotate(prevYaw, prevPitch, 100, true, duration, () -> {
-                    onHitBusy = false;
-                });
+                Rotations.rotate(prevYaw, prevPitch, 100, true, duration, () -> onHitBusy = false);
             });
         } else {
             mc.interactionManager.attackEntity(mc.player, target);
@@ -459,11 +482,8 @@ public class KillAura extends Module {
         }
     }
 
-    private boolean canCriticals() {
-        return mc.player.isOnGround() || mc.player.getVelocity().y < 0;
-    }
-
     private boolean isWithinFov(Entity entity) {
+        if (mc.player == null) return false;
         double fovValue = fov.get();
         if (fovValue >= 180) return true;
 
@@ -484,7 +504,7 @@ public class KillAura extends Module {
             PathManagers.get().resume();
             wasPathing = false;
         }
-        if (swapBack.get() && swapped) {
+        if (mc.player != null && swapBack.get() && swapped) {
             InvUtils.swap(previousSlot, false);
             swapped = false;
         }
