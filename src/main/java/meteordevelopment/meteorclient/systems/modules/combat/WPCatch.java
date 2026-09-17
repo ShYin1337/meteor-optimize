@@ -8,6 +8,7 @@ package meteordevelopment.meteorclient.systems.modules.combat;
 import com.google.common.util.concurrent.Uninterruptibles;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Categories;
@@ -22,6 +23,15 @@ import java.util.concurrent.TimeUnit;
 
 public class WPCatch extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+
+    private final Setting<Integer> swapDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("swap-delay")
+        .description("Delay (ms) between switching to each item and right-clicking.")
+        .defaultValue(50)
+        .min(0)
+        .sliderMax(500)
+        .build()
+    );
 
     private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
         .name("swap-back")
@@ -64,6 +74,7 @@ public class WPCatch extends Module {
     private void slotSwitch(FindItemResult windCharge, FindItemResult pearl) {
         isRunning = true;
         int startSlot = mc.player.getInventory().getSelectedSlot();
+        int delay = swapDelay.get();
 
         new Thread(() -> {
             try {
@@ -72,14 +83,14 @@ public class WPCatch extends Module {
                     mc.player.getInventory().setSelectedSlot(pearl.slot());
                     Utils.rightClick();
                 });
-                Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
+                Uninterruptibles.sleepUninterruptibly(delay, TimeUnit.MILLISECONDS);
 
                 // 2. 切换到风弹并右键
                 mc.execute(() -> {
                     mc.player.getInventory().setSelectedSlot(windCharge.slot());
                     Utils.rightClick();
                 });
-                Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
+                Uninterruptibles.sleepUninterruptibly(delay, TimeUnit.MILLISECONDS);
 
                 // 3. 根据 swapBack 设置决定是否返回原槽位
                 mc.execute(() -> {

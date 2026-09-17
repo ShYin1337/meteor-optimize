@@ -10,6 +10,7 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.orbit.EventHandler;
 
 import java.util.concurrent.TimeUnit;
@@ -33,6 +34,16 @@ public class HotbarSlotClick extends Module {
         .build()
     );
 
+    private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
+        .name("swap-back-delay")
+        .description("Delay (ms) before swapping back.")
+        .defaultValue(50)
+        .min(0)
+        .sliderMax(500)
+        .visible(swapBack::get)
+        .build()
+    );
+
     private boolean hasExecuted = false;
 
     public HotbarSlotClick() {
@@ -48,33 +59,29 @@ public class HotbarSlotClick extends Module {
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.currentScreen != null || hasExecuted) return;
 
-        performArmorSwitch();
+        performSwitch();
         hasExecuted = true;
 
         // Disable module after executing
         this.toggle();
     }
 
-    private void performArmorSwitch() {
+    private void performSwitch() {
         int startSlot = mc.player.getInventory().getSelectedSlot();
         int targetSlot = armorSlot.get() - 1; // Convert to 0-based index
 
         // Switch to target slot
         mc.player.getInventory().setSelectedSlot(targetSlot);
 
-        // Right click to equip/use item
-        mc.options.useKey.setPressed(true);
+        // Right click using Utils
+        Utils.rightClick();
 
-        // Schedule returning to original slot and releasing key after a short delay
-        new Thread(() -> {
-            Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
-            mc.execute(() -> {
-                mc.options.useKey.setPressed(false);
-                // If swapBack is enabled, return to original slot
-                if (swapBack.get()) {
-                    mc.player.getInventory().setSelectedSlot(startSlot);
-                }
-            });
-        }).start();
+        // If swapBack is enabled, return to original slot after a short delay
+        if (swapBack.get()) {
+            new Thread(() -> {
+                Uninterruptibles.sleepUninterruptibly(swapBackDelay.get(), TimeUnit.MILLISECONDS);
+                mc.execute(() -> mc.player.getInventory().setSelectedSlot(startSlot));
+            }).start();
+        }
     }
 }

@@ -209,6 +209,9 @@ public class KillAura extends Module {
     private boolean onHitBusy = false;
     private int risingTicks = 0;
 
+    // 追踪每个数字键上一 tick 是否处于按下状态，用于区分“按下瞬间”与“长按”
+    private final boolean[] hotbarKeyLastState = new boolean[9];
+
     public KillAura() {
         super(Categories.Combat, "kill-aura", "Attacks specified entities around you.");
     }
@@ -219,6 +222,8 @@ public class KillAura extends Module {
         swapped = false;
         onHitBusy = false;
         risingTicks = 0;
+        // 重置按键状态追踪
+        for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
     }
 
     @Override
@@ -227,12 +232,13 @@ public class KillAura extends Module {
         stopAttacking();
         targets.clear();
 
-        // ---- 重置所有快捷栏按键状态 ----
+        // 重置所有快捷栏按键状态
         if (mc.options != null) {
             for (int i = 0; i < 9; i++) {
                 mc.options.hotbarKeys[i].setPressed(false);
             }
         }
+        for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
     }
 
     // ---- 统一的实体过滤方法 ----
@@ -276,9 +282,6 @@ public class KillAura extends Module {
         }
 
         // ---- 追踪上升持续时间 ----
-        // fallDistance > 0 表示正在下落，重置
-        // !isOnGround 且 fallDistance == 0 表示正在上升，累加
-        // 在地面时重置
         if (mc.player.fallDistance > 0) {
             risingTicks = 0;
         } else if (!mc.player.isOnGround()) {
@@ -287,14 +290,21 @@ public class KillAura extends Module {
             risingTicks = 0;
         }
 
-        // ---- 整合 OneTapHotbar：单次触发快捷栏切换 ----
+        // ---- 数字键：只在“按下瞬间”切换一次；长按不重复 ----
         for (int i = 0; i < 9; i++) {
             KeyBinding key = mc.options.hotbarKeys[i];
-            if (key.isPressed()) {
+            boolean pressedNow = key.isPressed();
+
+            // 从“未按下”变为“按下”的那一 tick 才切换
+            if (pressedNow && !hotbarKeyLastState[i]) {
                 mc.player.getInventory().setSelectedSlot(i);
-                key.setPressed(false);
-                break;
             }
+
+            // 记录当前物理按键状态，供下一 tick 比较
+            hotbarKeyLastState[i] = pressedNow;
+
+            // 持续屏蔽原版对本 tick 的响应
+            key.setPressed(false);
         }
 
         // ---- 原有 KillAura 逻辑 ----
