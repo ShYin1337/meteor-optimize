@@ -29,7 +29,7 @@ public class WPCatch extends Module {
         .description("Delay (ms) between switching to each item and right-clicking.")
         .defaultValue(50)
         .min(0)
-        .sliderMax(500)
+        .sliderMax(100)
         .build()
     );
 

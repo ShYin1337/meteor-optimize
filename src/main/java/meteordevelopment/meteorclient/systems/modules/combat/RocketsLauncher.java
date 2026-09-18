@@ -8,12 +8,10 @@ package meteordevelopment.meteorclient.systems.modules.combat;
 import com.google.common.util.concurrent.Uninterruptibles;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
-import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -28,16 +26,6 @@ public class RocketsLauncher extends Module {
         .name("swap-back")
         .description("Return to original hotbar slot after using the rocket.")
         .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
-        .name("swap-back-delay")
-        .description("Delay (ms) before swapping back.")
-        .defaultValue(50)
-        .min(0)
-        .sliderMax(500)
-        .visible(swapBack::get)
         .build()
     );
 
@@ -80,15 +68,18 @@ public class RocketsLauncher extends Module {
         // Switch to the rocket slot
         mc.player.getInventory().setSelectedSlot(targetSlot);
 
-        // Right click to launch using Utils
-        Utils.rightClick();
+        // Right click to launch
+        mc.options.useKey.setPressed(true);
 
-        // If swapBack is enabled, return to original slot after a short delay
-        if (swapBack.get()) {
-            new Thread(() -> {
-                Uninterruptibles.sleepUninterruptibly(swapBackDelay.get(), TimeUnit.MILLISECONDS);
-                mc.execute(() -> mc.player.getInventory().setSelectedSlot(startSlot));
-            }).start();
-        }
+        // Schedule returning to original slot and releasing key
+        new Thread(() -> {
+            Uninterruptibles.sleepUninterruptibly(50, TimeUnit.MILLISECONDS);
+            mc.execute(() -> {
+                mc.options.useKey.setPressed(false);
+                if (swapBack.get()) {
+                    mc.player.getInventory().setSelectedSlot(startSlot);
+                }
+            });
+        }).start();
     }
 }

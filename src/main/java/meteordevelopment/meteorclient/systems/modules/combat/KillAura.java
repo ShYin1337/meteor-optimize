@@ -40,6 +40,13 @@ public class KillAura extends Module {
 
     private static final int MAX_TARGETS = 1;
 
+    // 长矛加成（Wiki 固定值）
+    private static final double SPEAR_RANGE_BONUS = 1.5;
+    private static final double SPEAR_STAB_HITBOX_EXPANSION = 0.125;
+
+    // 下落猛击高度阈值
+    private static final float FALL_SMASH_THRESHOLD = 1.5f;
+
     // 设置项
     private final Setting<AttackItems> attackWhenHolding = sgGeneral.add(new EnumSetting.Builder<AttackItems>()
         .name("attack-when-holding")
@@ -209,7 +216,16 @@ public class KillAura extends Module {
     private boolean onHitBusy = false;
     private int risingTicks = 0;
 
-    // 追踪每个数字键上一 tick 是否处于按下状态，用于区分“按下瞬间”与“长按”
+    // 下落攻击状态追踪
+    private boolean fallAttackExecuted = false;
+    private boolean fallAttackShieldDouble = false;
+
+    // 长矛状态追踪：只有主手连续持有长矛 1 tick 以上，长矛加成才会生效
+    // （因为切换槽位后，服务器需要 1 tick 才能同步到手持物品）
+    private boolean heldSpearLastTick = false;
+    private boolean spearBonusActive = false;
+
+    // 追踪每个数字键上一 tick 是否处于按下状态
     private final boolean[] hotbarKeyLastState = new boolean[9];
 
     public KillAura() {
@@ -222,7 +238,10 @@ public class KillAura extends Module {
         swapped = false;
         onHitBusy = false;
         risingTicks = 0;
-        // 重置按键状态追踪
+        fallAttackExecuted = false;
+        fallAttackShieldDouble = false;
+        heldSpearLastTick = false;
+        spearBonusActive = false;
         for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
     }
 
@@ -232,56 +251,84 @@ public class KillAura extends Module {
         stopAttacking();
         targets.clear();
 
-        // 重置所有快捷栏按键状态
         if (mc.options != null) {
             for (int i = 0; i < 9; i++) {
                 mc.options.hotbarKeys[i].setPressed(false);
             }
         }
         for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
+        fallAttackExecuted = false;
+        fallAttackShieldDouble = false;
+        heldSpearLastTick = false;
+        spearBonusActive = false;
     }
 
     // ---- 统一的实体过滤方法 ----
     private boolean isValidTarget(Entity entity) {
-        // 空引用保护
         if (mc.player == null || mc.getCameraEntity() == null) return false;
 
-        // 排除自己
         if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
 
-        // 存活检查
         if ((entity instanceof LivingEntity living && living.isDead()) || !entity.isAlive()) return false;
 
-        // 友好检查
         if (entity instanceof PlayerEntity player && !Friends.get().shouldAttack(player)) return false;
 
-        // 实体类型检查
         if (!entities.get().contains(entity.getType())) return false;
 
-        // 隐身检查
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
 
-        // 视野角度检查
         if (!isWithinFov(entity)) return false;
 
-        // 距离检查
-        Box hitbox = entity.getBoundingBox();
+        // 距离检查（含长矛加成 + 碰撞箱膨胀）
+        Box hitbox = getAttackBox(entity);
+        double effectiveRange = range.get() + getSpearRangeBonus();
         return PlayerUtils.isWithin(
             MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
             MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
             MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
-            range.get()
+            effectiveRange
         );
+    }
+
+    /**
+     * 获取长矛距离加成。
+     * 只有主手连续持有长矛 1 tick 以上（spearBonusActive）才生效，
+     * 因为切换槽位后服务器需要 1 tick 才能同步到手持物品。
+     */
+    private double getSpearRangeBonus() {
+        if (!spearBonusActive) return 0;
+        return SPEAR_RANGE_BONUS;
+    }
+
+    /**
+     * 获取当前手持武器的碰撞箱膨胀量。
+     * 只有主手连续持有长矛 1 tick 以上（spearBonusActive）才生效。
+     */
+    private double getHitboxExpansion() {
+        if (!spearBonusActive) return 0;
+        return SPEAR_STAB_HITBOX_EXPANSION;
+    }
+
+    /**
+     * 获取实体的攻击检测碰撞箱（含长矛膨胀）。
+     */
+    private Box getAttackBox(Entity entity) {
+        Box box = entity.getBoundingBox();
+        double expansion = getHitboxExpansion();
+        return expansion > 0 ? box.expand(expansion) : box;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        // ---- 基础空引用检查 ----
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.options == null) {
             return;
         }
 
-        // ---- 追踪上升持续时间 ----
+        // ★ 在 tick 开始时计算长矛加成是否生效
+        // 生效条件：上一 tick 结束时手持长矛，且本 tick 开始时仍手持长矛
+        spearBonusActive = heldSpearLastTick && isHoldingSpear();
+
+        // ---- 追踪上升持续时间与下落状态 ----
         if (mc.player.fallDistance > 0) {
             risingTicks = 0;
         } else if (!mc.player.isOnGround()) {
@@ -290,50 +337,61 @@ public class KillAura extends Module {
             risingTicks = 0;
         }
 
+        // ---- 重置下落攻击状态 ----
+        if (mc.player.fallDistance <= 0.0F || mc.player.isOnGround()) {
+            fallAttackExecuted = false;
+            fallAttackShieldDouble = false;
+        }
+
         // ---- 数字键：只在“按下瞬间”切换一次；长按不重复 ----
         for (int i = 0; i < 9; i++) {
             KeyBinding key = mc.options.hotbarKeys[i];
             boolean pressedNow = key.isPressed();
 
-            // 从“未按下”变为“按下”的那一 tick 才切换
             if (pressedNow && !hotbarKeyLastState[i]) {
                 mc.player.getInventory().setSelectedSlot(i);
             }
 
-            // 记录当前物理按键状态，供下一 tick 比较
             hotbarKeyLastState[i] = pressedNow;
 
-            // 持续屏蔽原版对本 tick 的响应
             key.setPressed(false);
+        }
+
+        // ---- 下落超过 1.5 格时自动切换到长矛 ----
+        if (mc.player.fallDistance > FALL_SMASH_THRESHOLD && !isHoldingSpear()) {
+            int spearSlot = findSpearInHotbar();
+            if (spearSlot != -1) {
+                mc.player.getInventory().setSelectedSlot(spearSlot);
+            }
         }
 
         // ---- 原有 KillAura 逻辑 ----
         if (!isValidGameState()) {
             stopAttacking();
-            return;
+        } else {
+            targets.clear();
+            TargetUtils.getList(targets, this::isValidTarget, SortPriority.ClosestAngle, MAX_TARGETS);
+            if (targets.isEmpty()) {
+                stopAttacking();
+            } else {
+                Entity primary = targets.getFirst();
+                performAutoSwitch();
+
+                if (!acceptableWeapon(mc.player.getMainHandStack())) {
+                    stopAttacking();
+                } else {
+                    attacking = true;
+                    handleRotations(primary);
+
+                    if (delayCheck()) {
+                        performAttacks();
+                    }
+                }
+            }
         }
 
-        targets.clear();
-        TargetUtils.getList(targets, this::isValidTarget, SortPriority.ClosestAngle, MAX_TARGETS);
-        if (targets.isEmpty()) {
-            stopAttacking();
-            return;
-        }
-
-        Entity primary = targets.getFirst();
-        performAutoSwitch();
-
-        if (!acceptableWeapon(mc.player.getMainHandStack())) {
-            stopAttacking();
-            return;
-        }
-
-        attacking = true;
-        handleRotations(primary);
-
-        if (delayCheck()) {
-            performAttacks();
-        }
+        // ★ 在 tick 末尾更新持有状态，供下一 tick 使用
+        heldSpearLastTick = isHoldingSpear();
     }
 
     private boolean isValidGameState() {
@@ -436,12 +494,13 @@ public class KillAura extends Module {
         if (mc.player == null) return null;
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = start.add(look.multiply(3.0));
+        Vec3d end = start.add(look.multiply(3.0 + getSpearRangeBonus()));
         Entity best = null;
         double bestDistSq = Double.MAX_VALUE;
 
         for (Entity target : targets) {
-            Box box = target.getBoundingBox();
+            // 使用膨胀后的碰撞箱做射线检测
+            Box box = getAttackBox(target);
             if (box.raycast(start, end).isPresent()) {
                 double distSq = start.squaredDistanceTo(target.getX(), target.getY(), target.getZ());
                 if (distSq < bestDistSq) {
@@ -456,6 +515,31 @@ public class KillAura extends Module {
     private void attack(Entity target) {
         if (mc.player == null || mc.interactionManager == null) return;
 
+        // ---- 下落攻击次数控制 ----
+        boolean isFalling = mc.player.fallDistance > 1.5f;
+
+        if (isFalling) {
+            if (!fallAttackExecuted) {
+                // 第一次下落攻击
+                boolean targetBlocking = target instanceof LivingEntity living && living.isBlocking();
+                if (targetBlocking) {
+                    // 对方举盾，允许攻击两次
+                    fallAttackShieldDouble = true;
+                }
+                fallAttackExecuted = true;
+            } else {
+                // 已经攻击过一次
+                if (fallAttackShieldDouble) {
+                    // 对方举盾，允许第二次攻击，攻击后标记完成
+                    fallAttackShieldDouble = false;
+                } else {
+                    // 不允许再次攻击
+                    return;
+                }
+            }
+        }
+
+        // 暴击等待逻辑
         if (preferCriticals.get()
             && !mc.player.isClimbing()
             && !mc.player.isInFluid()
@@ -490,6 +574,28 @@ public class KillAura extends Module {
             mc.player.swingHand(Hand.MAIN_HAND);
             hitTimer = 0;
         }
+    }
+
+    /**
+     * 检查主手是否正持有长矛。
+     */
+    private boolean isHoldingSpear() {
+        if (mc.player == null) return false;
+        return mc.player.getMainHandStack().isIn(ItemTags.SPEARS);
+    }
+
+    /**
+     * 在快捷栏中查找长矛，返回槽位索引，找不到返回 -1。
+     */
+    private int findSpearInHotbar() {
+        if (mc.player == null) return -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isIn(ItemTags.SPEARS)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private boolean isWithinFov(Entity entity) {
