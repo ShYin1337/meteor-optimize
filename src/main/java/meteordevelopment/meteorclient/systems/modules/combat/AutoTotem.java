@@ -138,16 +138,26 @@ public class AutoTotem extends Module {
     );
 
     // ---- 内部状态 ----
-    public boolean locked; // 副手锁定状态
+    public boolean locked;
     private int totems, ticks;
     private boolean screenOpenLastTick;
     private boolean processedScreen;
     private int openScreenDelay;
 
     // 主手状态
-    private boolean mainHandNeedsRefill = false; // 是否需要补充主手图腾
-    private boolean mainHandLockActive = false;  // 主手锁定是否激活
-    private boolean mainHandLockOnce = false;    // 单次锁定标记
+    private boolean mainHandNeedsRefill = false;
+    private boolean mainHandLockActive = false;
+    private boolean mainHandLockOnce = false;
+
+    // 图腾状态追踪
+    private boolean prevMainHandHadTotem = false;
+    private boolean prevOffHandHadTotem = false;
+
+    // ★ totem pop 追踪：用于区分"被消耗"和"被手动切走"
+    private int tickCounter = 0;
+    private int lastTotemPopTick = -1;
+    /** totem pop 与图腾消失之间的最大容忍 tick 数（应对网络抖动） */
+    private static final int TOTEM_POP_WINDOW = 3;
 
     public AutoTotem() {
         super(Categories.Combat, "auto-totem", "Automatically equips a totem in your offhand and optionally main hand.");
@@ -161,6 +171,21 @@ public class AutoTotem extends Module {
         mainHandNeedsRefill = false;
         mainHandLockActive = false;
         mainHandLockOnce = false;
+        tickCounter = 0;
+        lastTotemPopTick = -1;
+
+        if (mc.player != null) {
+            if (mainHandEnable.get()) {
+                int targetSlot = mainHandSlot.get() - 1;
+                prevMainHandHadTotem = mc.player.getInventory().getStack(targetSlot).getItem() == Items.TOTEM_OF_UNDYING;
+            } else {
+                prevMainHandHadTotem = false;
+            }
+            prevOffHandHadTotem = mc.player.getOffHandStack().getItem() == Items.TOTEM_OF_UNDYING;
+        } else {
+            prevMainHandHadTotem = false;
+            prevOffHandHadTotem = false;
+        }
     }
 
     @Override
@@ -168,7 +193,6 @@ public class AutoTotem extends Module {
         mainHandNeedsRefill = false;
         mainHandLockActive = false;
         mainHandLockOnce = false;
-        // 恢复数字键
         resetHotbarKeys();
     }
 
@@ -182,6 +206,15 @@ public class AutoTotem extends Module {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     private void onTick(TickEvent.Pre event) {
+        if (mc.player == null || mc.world == null) return;
+
+        tickCounter++;
+
+        // ======================================================================
+        //  0. 图腾消耗检测（对比上一 tick 状态 + totem pop 事件）
+        // ======================================================================
+        detectTotemConsumption();
+
         // ---- 统计图腾总数 ----
         FindItemResult allResult = InvUtils.find(Items.TOTEM_OF_UNDYING);
         totems = allResult.count();
@@ -191,10 +224,9 @@ public class AutoTotem extends Module {
         }
 
         // ======================================================================
-        //  1. 副手图腾逻辑（原有，保持不变）
+        //  1. 副手图腾逻辑（原有）
         // ======================================================================
         if (mode.get() != Mode.Vanilla) {
-            // Smart / Strict 模式
             if (ticks >= delay.get()) {
                 boolean low = mc.player.getHealth() + mc.player.getAbsorptionAmount() - PlayerUtils.possibleHealthReductions(explosion.get(), fall.get()) <= health.get();
                 boolean ely = elytra.get() && mc.player.getEquippedStack(EquipmentSlot.CHEST).getItem() == Items.ELYTRA && mc.player.isGliding();
@@ -213,7 +245,6 @@ public class AutoTotem extends Module {
                 ticks++;
             }
         } else {
-            // ---- Vanilla 模式（包含副手逻辑） ----
             boolean screenOpen = mc.currentScreen != null;
 
             if (screenOpen && !screenOpenLastTick) {
@@ -230,7 +261,6 @@ public class AutoTotem extends Module {
                 boolean isContainer = mc.currentScreen instanceof HandledScreen && !(mc.currentScreen instanceof InventoryScreen);
                 boolean isInventory = mc.currentScreen instanceof InventoryScreen;
 
-                // ---- 副手交换（原有） ----
                 if (mc.player.getOffHandStack().getItem() != Items.TOTEM_OF_UNDYING) {
                     if (isContainer) {
                         HandledScreen<?> screen = (HandledScreen<?>) mc.currentScreen;
@@ -290,7 +320,6 @@ public class AutoTotem extends Module {
             int targetSlot = mainHandSlot.get() - 1;
             ItemStack mainStack = mc.player.getInventory().getStack(targetSlot);
             if (mainStack.getItem() != Items.TOTEM_OF_UNDYING) {
-                // 搜索背包（9~35，不含快捷栏）
                 FindItemResult result = InvUtils.find(itemStack -> itemStack.getItem() == Items.TOTEM_OF_UNDYING, 9, 35);
                 if (result.found() && result.slot() != targetSlot) {
                     InvUtils.quickSwap().from(result.slot()).to(targetSlot);
@@ -310,54 +339,39 @@ public class AutoTotem extends Module {
             int threshold = mainHandMinHealth.get();
             boolean healthLow = currentHealth <= threshold;
 
-            // 检查是否在使用物品（如果启用了 pause-on-use）
             boolean isUsingItem = mainHandPauseOnUse.get() && mc.player.isUsingItem();
-
-            // 检查主手槽位是否真的是图腾
             boolean hasTotem = mc.player.getInventory().getStack(targetSlot).getItem() == Items.TOTEM_OF_UNDYING;
 
             if (healthLow && !isUsingItem && hasTotem) {
-                // ---- 血量低且主手有图腾 ----
                 switch (mainHandLockMode.get()) {
                     case Continuous -> {
-                        // 持续锁定：强制保持到图腾槽位，屏蔽数字键
                         mainHandLockActive = true;
-                        // 如果当前主手不是图腾槽位，切换过去
                         if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
                             mc.player.getInventory().setSelectedSlot(targetSlot);
                         }
-                        // 屏蔽数字键
                         for (int i = 0; i < 9; i++) {
                             mc.options.hotbarKeys[i].setPressed(false);
                         }
                     }
                     case Once -> {
-                        // 单次切换：只切换一次，之后允许用户切换走
                         if (!mainHandLockOnce) {
                             if (mc.player.getInventory().getSelectedSlot() != targetSlot) {
                                 mc.player.getInventory().setSelectedSlot(targetSlot);
                             }
                             mainHandLockOnce = true;
-                            // 不屏蔽数字键，允许用户切换走
                         }
                         mainHandLockActive = false;
                     }
                     case Disabled -> {
-                        // 禁用锁定
                         mainHandLockActive = false;
                         mainHandLockOnce = false;
                     }
                 }
             } else {
-                // ---- 血量恢复或主手没有图腾 ----
                 mainHandLockOnce = false;
-                if (mainHandLockActive) {
-                    mainHandLockActive = false;
-                }
-                // 如果没有图腾（被消耗），不要锁定
+                mainHandLockActive = false;
             }
 
-            // 额外情况：如果主手没有图腾但锁定激活，应解除锁定（防止锁定空手）
             if (!hasTotem) {
                 mainHandLockActive = false;
                 mainHandLockOnce = false;
@@ -365,7 +379,58 @@ public class AutoTotem extends Module {
         }
     }
 
-    // ---- 监听图腾消耗事件 ----
+    /**
+     * 精确检测主手/副手图腾的"被消耗"。
+     *
+     * 判定条件：
+     *   1. 上一 tick 有图腾、本 tick 没图腾
+     *   2. 最近 TOTEM_POP_WINDOW tick 内发生过 totem pop 事件
+     *
+     * 只有两者同时满足，才认为是"被消耗"。
+     * 如果玩家手动把图腾切走（没有 totem pop），则不标记。
+     */
+    private void detectTotemConsumption() {
+        int targetSlot = mainHandSlot.get() - 1;
+
+        boolean currentMainHadTotem = mainHandEnable.get()
+            && mc.player.getInventory().getStack(targetSlot).getItem() == Items.TOTEM_OF_UNDYING;
+
+        boolean currentOffHadTotem = mc.player.getOffHandStack().getItem() == Items.TOTEM_OF_UNDYING;
+
+        // 判断是否处于"最近发生过 totem pop"的窗口内
+        boolean recentTotemPop = lastTotemPopTick >= 0
+            && (tickCounter - lastTotemPopTick) <= TOTEM_POP_WINDOW;
+
+        // ---- 主手图腾消失 ----
+        if (mainHandEnable.get() && prevMainHandHadTotem && !currentMainHadTotem) {
+            // 只有在"最近发生过 totem pop"时，才认为是"被消耗"
+            if (recentTotemPop) {
+                mainHandNeedsRefill = true;
+                mainHandLockActive = false;
+                mainHandLockOnce = false;
+            }
+            // 否则认为是"手动切走"，不标记
+        }
+
+        // ---- 副手图腾消失 ----
+        if (prevOffHandHadTotem && !currentOffHadTotem) {
+            // Vanilla 模式且开启主手功能 → 切到主手槽位（前提：主手槽位有图腾）
+            if (mode.get() == Mode.Vanilla && mainHandEnable.get()) {
+                if (mc.player.getInventory().getStack(targetSlot).getItem() == Items.TOTEM_OF_UNDYING) {
+                    mc.player.getInventory().setSelectedSlot(targetSlot);
+                }
+            }
+        }
+
+        // 更新状态
+        prevMainHandHadTotem = currentMainHadTotem;
+        prevOffHandHadTotem = currentOffHadTotem;
+    }
+
+    /**
+     * 监听图腾消耗包，记录最近一次 totem pop 的 tick。
+     * 用来区分"被消耗"和"被手动切走"。
+     */
     @EventHandler(priority = EventPriority.HIGH)
     private void onReceivePacket(PacketEvent.Receive event) {
         if (!(event.packet instanceof EntityStatusS2CPacket p)) return;
@@ -374,21 +439,11 @@ public class AutoTotem extends Module {
         Entity entity = p.getEntity(mc.world);
         if (entity == null || !entity.equals(mc.player)) return;
 
-        // 副手图腾消耗（原有）
-        ticks = 0;
+        // 记录最近一次 totem pop 时间
+        lastTotemPopTick = tickCounter;
 
-        // 主手图腾消耗检测：如果主手槽位是图腾，说明消耗的是主手
-        if (mainHandEnable.get()) {
-            int slotIndex = mainHandSlot.get() - 1;
-            ItemStack mainStack = mc.player.getInventory().getStack(slotIndex);
-            if (mainStack.getItem() == Items.TOTEM_OF_UNDYING) {
-                // 标记需要补充
-                mainHandNeedsRefill = true;
-                // 如果锁定激活，暂时解除（因为主手图腾已消耗，无法锁定）
-                mainHandLockActive = false;
-                mainHandLockOnce = false;
-            }
-        }
+        // 副手图腾延迟重置（原有）
+        ticks = 0;
     }
 
     // ---- 辅助方法 ----
@@ -408,11 +463,8 @@ public class AutoTotem extends Module {
     }
 
     public enum MainHandLockMode {
-        /** 持续锁定：血量低时强制锁定到图腾槽位，屏蔽数字键 */
         Continuous,
-        /** 单次切换：血量低时只切换一次，之后允许手动切换 */
         Once,
-        /** 禁用锁定：不进行主手锁定 */
         Disabled
     }
 }

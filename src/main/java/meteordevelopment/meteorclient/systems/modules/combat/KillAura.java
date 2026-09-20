@@ -140,8 +140,8 @@ public class KillAura extends Module {
 
     private final Setting<Double> fov = sgTargeting.add(new DoubleSetting.Builder()
         .name("fov")
-        .description("Attack FOV (0-180). Actual search angle is 2x this value.")
-        .defaultValue(180)
+        .description("Rotation FOV. Only rotate when target is within yaw/pitch FOV.")
+        .defaultValue(90)
         .min(0)
         .max(180)
         .sliderRange(0, 180)
@@ -264,6 +264,8 @@ public class KillAura extends Module {
     }
 
     // ---- 统一的实体过滤方法 ----
+    // ★ FOV 检查已从目标筛选中移除：目标可以超出 FOV，
+    //    FOV 只在 handleRotations 中决定是否转头。
     private boolean isValidTarget(Entity entity) {
         if (mc.player == null || mc.getCameraEntity() == null) return false;
 
@@ -276,8 +278,6 @@ public class KillAura extends Module {
         if (!entities.get().contains(entity.getType())) return false;
 
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
-
-        if (!isWithinFov(entity)) return false;
 
         // 距离检查（含长矛加成 + 碰撞箱膨胀）
         Box hitbox = getAttackBox(entity);
@@ -325,7 +325,6 @@ public class KillAura extends Module {
         }
 
         // ★ 在 tick 开始时计算长矛加成是否生效
-        // 生效条件：上一 tick 结束时手持长矛，且本 tick 开始时仍手持长矛
         spearBonusActive = heldSpearLastTick && isHoldingSpear();
 
         // ---- 追踪上升持续时间与下落状态 ----
@@ -436,6 +435,11 @@ public class KillAura extends Module {
                     Rotations.stopLooking();
                     return;
                 }
+                // ★ FOV 只在这里决定是否转头：目标不在 FOV 内时不转头
+                if (!isWithinFov(target)) {
+                    Rotations.stopLooking();
+                    return;
+                }
                 float smooth = MathHelper.clamp(rotationSpeed.get() / 10f, 0.1f, 1.0f);
                 Rotations.lookAt(target, smooth);
             }
@@ -499,7 +503,6 @@ public class KillAura extends Module {
         double bestDistSq = Double.MAX_VALUE;
 
         for (Entity target : targets) {
-            // 使用膨胀后的碰撞箱做射线检测
             Box box = getAttackBox(target);
             if (box.raycast(start, end).isPresent()) {
                 double distSq = start.squaredDistanceTo(target.getX(), target.getY(), target.getZ());
@@ -520,20 +523,15 @@ public class KillAura extends Module {
 
         if (isFalling) {
             if (!fallAttackExecuted) {
-                // 第一次下落攻击
                 boolean targetBlocking = target instanceof LivingEntity living && living.isBlocking();
                 if (targetBlocking) {
-                    // 对方举盾，允许攻击两次
                     fallAttackShieldDouble = true;
                 }
                 fallAttackExecuted = true;
             } else {
-                // 已经攻击过一次
                 if (fallAttackShieldDouble) {
-                    // 对方举盾，允许第二次攻击，攻击后标记完成
                     fallAttackShieldDouble = false;
                 } else {
-                    // 不允许再次攻击
                     return;
                 }
             }
@@ -598,17 +596,48 @@ public class KillAura extends Module {
         return -1;
     }
 
+    /**
+     * FOV 判定（仅用于决定是否转头）：
+     * 以摄像机中心为原点，要求水平 yaw 差 ≤ fov，垂直 pitch 差 ≤ fov。
+     */
     private boolean isWithinFov(Entity entity) {
         if (mc.player == null) return false;
         double fovValue = fov.get();
         if (fovValue >= 180) return true;
 
-        Vec3d lookVec = mc.player.getRotationVec(1.0f);
-        Vec3d toTarget = entity.getEntityPos().subtract(mc.player.getEyePos()).normalize();
-        double angleRad = Math.acos(MathHelper.clamp(lookVec.dotProduct(toTarget), -1, 1));
-        double angleDeg = Math.toDegrees(angleRad);
+        // 摄像机位置（眼睛）
+        Vec3d eye = mc.player.getEyePos();
 
-        return angleDeg <= fovValue * 2;
+        // 目标包围盒中心
+        Box box = entity.getBoundingBox();
+        Vec3d targetCenter = new Vec3d(
+            (box.minX + box.maxX) * 0.5,
+            (box.minY + box.maxY) * 0.5,
+            (box.minZ + box.maxZ) * 0.5
+        );
+
+        Vec3d toTarget = targetCenter.subtract(eye);
+
+        // 与眼睛重合保护
+        if (toTarget.lengthSquared() < 1e-6) return true;
+
+        double dx = toTarget.x;
+        double dy = toTarget.y;
+        double dz = toTarget.z;
+
+        // 目标相对摄像机的 yaw / pitch
+        double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+        double targetPitch = -Math.toDegrees(Math.atan2(dy, horizontal));
+
+        double playerYaw = mc.player.getYaw();
+        double playerPitch = mc.player.getPitch();
+
+        // yaw 差值取环绕最短角
+        double yawDiff = Math.abs(MathHelper.wrapDegrees((float)(targetYaw - playerYaw)));
+        double pitchDiff = Math.abs(targetPitch - playerPitch);
+
+        return yawDiff <= fovValue && pitchDiff <= fovValue;
     }
 
     private void stopAttacking() {
