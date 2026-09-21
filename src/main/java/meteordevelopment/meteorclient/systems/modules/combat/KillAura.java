@@ -82,21 +82,11 @@ public class KillAura extends Module {
 
     private final Setting<Integer> rotationSpeed = sgGeneral.add(new IntSetting.Builder()
         .name("rotation-speed")
-        .description("Rotation speed for OnHit mode (higher = faster).")
+        .description("Rotation speed for Vanilla mode (higher = faster).")
         .defaultValue(3)
         .min(1)
         .sliderMax(10)
         .visible(() -> rotation.get() != RotationMode.None)
-        .build()
-    );
-
-    private final Setting<Integer> overShoot = sgGeneral.add(new IntSetting.Builder()
-        .name("rotation-over-shoot")
-        .description("More rotation fov.")
-        .defaultValue(0)
-        .min(0)
-        .sliderMax(30)
-        .visible(() -> rotation.get() == RotationMode.OnHit)
         .build()
     );
 
@@ -213,7 +203,6 @@ public class KillAura extends Module {
     public boolean attacking, swapped;
     public static int previousSlot;
 
-    private boolean onHitBusy = false;
     private int risingTicks = 0;
 
     // 下落攻击状态追踪
@@ -236,7 +225,6 @@ public class KillAura extends Module {
     public void onActivate() {
         previousSlot = -1;
         swapped = false;
-        onHitBusy = false;
         risingTicks = 0;
         fallAttackExecuted = false;
         fallAttackShieldDouble = false;
@@ -247,7 +235,7 @@ public class KillAura extends Module {
 
     @Override
     public void onDeactivate() {
-        Rotations.stopLooking();
+        Aim.stopLooking();
         stopAttacking();
         targets.clear();
 
@@ -264,8 +252,8 @@ public class KillAura extends Module {
     }
 
     // ---- 统一的实体过滤方法 ----
-    // ★ FOV 检查已从目标筛选中移除：目标可以超出 FOV，
-    //    FOV 只在 handleRotations 中决定是否转头。
+    // FOV 检查已从目标筛选中移除：目标可以超出 FOV，
+    // FOV 只在 handleAim 中决定是否转头。
     private boolean isValidTarget(Entity entity) {
         if (mc.player == null || mc.getCameraEntity() == null) return false;
 
@@ -324,7 +312,7 @@ public class KillAura extends Module {
             return;
         }
 
-        // ★ 在 tick 开始时计算长矛加成是否生效
+        // 在 tick 开始时计算长矛加成是否生效
         spearBonusActive = heldSpearLastTick && isHoldingSpear();
 
         // ---- 追踪上升持续时间与下落状态 ----
@@ -380,7 +368,7 @@ public class KillAura extends Module {
                     stopAttacking();
                 } else {
                     attacking = true;
-                    handleRotations(primary);
+                    handleAim(primary);
 
                     if (delayCheck()) {
                         performAttacks();
@@ -389,7 +377,7 @@ public class KillAura extends Module {
             }
         }
 
-        // ★ 在 tick 末尾更新持有状态，供下一 tick 使用
+        // 在 tick 末尾更新持有状态，供下一 tick 使用
         heldSpearLastTick = isHoldingSpear();
     }
 
@@ -427,23 +415,23 @@ public class KillAura extends Module {
         return weapons.get().contains(Items.TRIDENT) && stack.getItem() instanceof TridentItem;
     }
 
-    private void handleRotations(Entity target) {
+    private void handleAim(Entity target) {
         if (mc.player == null) return;
         switch (rotation.get()) {
             case Vanilla -> {
                 if (onlyOnFall.get() && !(mc.player.fallDistance > 1.5f)) {
-                    Rotations.stopLooking();
+                    Aim.stopLooking();
                     return;
                 }
-                // ★ FOV 只在这里决定是否转头：目标不在 FOV 内时不转头
+                // FOV 只在这里决定是否转头：目标不在 FOV 内时不转头
                 if (!isWithinFov(target)) {
-                    Rotations.stopLooking();
+                    Aim.stopLooking();
                     return;
                 }
                 float smooth = MathHelper.clamp(rotationSpeed.get() / 10f, 0.1f, 1.0f);
-                Rotations.lookAt(target, smooth);
+                Aim.lookAt(target, smooth);
             }
-            case OnHit, None -> Rotations.stopLooking();
+            case None -> Aim.stopLooking();
         }
     }
 
@@ -471,25 +459,20 @@ public class KillAura extends Module {
 
     private void performAttacks() {
         if (mc.player == null) return;
-        if (rotation.get() == RotationMode.OnHit) {
-            if (!targets.isEmpty() && !onHitBusy) {
-                attack(targets.getFirst());
+
+        if (onlyOnLook.get()) {
+            if (ignoreWallsOnLook.get()) {
+                Entity best = getBestLookTarget();
+                if (best != null) attack(best);
+            } else {
+                Entity looked = mc.targetedEntity;
+                if (looked != null && isValidTarget(looked)) {
+                    attack(looked);
+                }
             }
         } else {
-            if (onlyOnLook.get()) {
-                if (ignoreWallsOnLook.get()) {
-                    Entity best = getBestLookTarget();
-                    if (best != null) attack(best);
-                } else {
-                    Entity looked = mc.targetedEntity;
-                    if (looked != null && isValidTarget(looked)) {
-                        attack(looked);
-                    }
-                }
-            } else {
-                for (Entity target : targets) {
-                    attack(target);
-                }
+            for (Entity target : targets) {
+                attack(target);
             }
         }
     }
@@ -547,31 +530,9 @@ public class KillAura extends Module {
             if (!forceAttack) return;
         }
 
-        if (rotation.get() == RotationMode.OnHit) {
-            if (onHitBusy) return;
-            onHitBusy = true;
-
-            float prevYaw   = mc.player.getYaw();
-            float prevPitch = mc.player.getPitch();
-
-            double targetYaw   = Rotations.getYaw(target);
-            double targetPitch = Rotations.getPitch(target);
-
-            long duration = Math.max(1, (11 - rotationSpeed.get()) * 20L);
-
-            Rotations.rotate(targetYaw, targetPitch, 100, true, duration, overShoot.get(), () -> {
-                if (mc.player == null || mc.interactionManager == null) return;
-                mc.interactionManager.attackEntity(mc.player, target);
-                mc.player.swingHand(Hand.MAIN_HAND);
-                hitTimer = 0;
-
-                Rotations.rotate(prevYaw, prevPitch, 100, true, duration, () -> onHitBusy = false);
-            });
-        } else {
-            mc.interactionManager.attackEntity(mc.player, target);
-            mc.player.swingHand(Hand.MAIN_HAND);
-            hitTimer = 0;
-        }
+        mc.interactionManager.attackEntity(mc.player, target);
+        mc.player.swingHand(Hand.MAIN_HAND);
+        hitTimer = 0;
     }
 
     /**
@@ -605,10 +566,8 @@ public class KillAura extends Module {
         double fovValue = fov.get();
         if (fovValue >= 180) return true;
 
-        // 摄像机位置（眼睛）
         Vec3d eye = mc.player.getEyePos();
 
-        // 目标包围盒中心
         Box box = entity.getBoundingBox();
         Vec3d targetCenter = new Vec3d(
             (box.minX + box.maxX) * 0.5,
@@ -618,14 +577,12 @@ public class KillAura extends Module {
 
         Vec3d toTarget = targetCenter.subtract(eye);
 
-        // 与眼睛重合保护
         if (toTarget.lengthSquared() < 1e-6) return true;
 
         double dx = toTarget.x;
         double dy = toTarget.y;
         double dz = toTarget.z;
 
-        // 目标相对摄像机的 yaw / pitch
         double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
         double horizontal = Math.sqrt(dx * dx + dz * dz);
         double targetPitch = -Math.toDegrees(Math.atan2(dy, horizontal));
@@ -633,7 +590,6 @@ public class KillAura extends Module {
         double playerYaw = mc.player.getYaw();
         double playerPitch = mc.player.getPitch();
 
-        // yaw 差值取环绕最短角
         double yawDiff = Math.abs(MathHelper.wrapDegrees((float)(targetYaw - playerYaw)));
         double pitchDiff = Math.abs(targetPitch - playerPitch);
 
@@ -643,8 +599,7 @@ public class KillAura extends Module {
     private void stopAttacking() {
         if (!attacking) return;
         attacking = false;
-        Rotations.stopLooking();
-        onHitBusy = false;
+        Aim.stopLooking();
         if (wasPathing) {
             PathManagers.get().resume();
             wasPathing = false;
@@ -666,7 +621,6 @@ public class KillAura extends Module {
 
     public enum RotationMode {
         Vanilla,
-        OnHit,
         None
     }
 }

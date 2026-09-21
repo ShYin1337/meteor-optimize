@@ -57,6 +57,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+
 public class Notebot extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -106,16 +107,6 @@ public class Notebot extends Module {
         .name("auto-rotate")
         .description("Should client look at note block when it wants to hit it")
         .defaultValue(true)
-        .build()
-    );
-
-    public final Setting<Double> rotateSmoothness = sgGeneral.add(new DoubleSetting.Builder()
-        .name("rotate-smoothness")
-        .description("Smoothness of rotation when following noteblocks. (0.01~1, higher = faster)")
-        .defaultValue(0.8)
-        .min(0.01)
-        .max(1.0)
-        .sliderRange(0.01, 1.0)
         .build()
     );
 
@@ -243,9 +234,9 @@ public class Notebot extends Module {
 
     private CompletableFuture<Song> loadingSongFuture = null;
 
-    private Song song;
-    private final Map<Note, BlockPos> noteBlockPositions = new HashMap<>();
-    private final Multimap<Note, BlockPos> scannedNoteblocks = MultimapBuilder.linkedHashKeys().arrayListValues().build();
+    private Song song; // Loaded song
+    private final Map<Note, BlockPos> noteBlockPositions = new HashMap<>(); // Currently used noteblocks by the song
+    private final Multimap<Note, BlockPos> scannedNoteblocks = MultimapBuilder.linkedHashKeys().arrayListValues().build(); // Found noteblocks
     private final List<BlockPos> clickedBlocks = new ArrayList<>();
     private Stage stage = Stage.None;
     private PlayingMode playingMode = PlayingMode.None;
@@ -255,8 +246,10 @@ public class Notebot extends Module {
     private WLabel status;
 
     private boolean anyNoteblockTuned = false;
-    private final Map<BlockPos, Integer> tuneHits = new HashMap<>();
+    private final Map<BlockPos, Integer> tuneHits = new HashMap<>(); // noteblock -> target hits number
+
     private int waitTicks = -1;
+
 
     public Notebot() {
         super(Categories.Misc, "notebot", "Plays noteblock nicely");
@@ -289,11 +282,6 @@ public class Notebot extends Module {
         resetVariables();
     }
 
-    @Override
-    public void onDeactivate() {
-        Rotations.stopLooking();
-    }
-
     private void resetVariables() {
         if (loadingSongFuture != null) {
             loadingSongFuture.cancel(true);
@@ -308,7 +296,6 @@ public class Notebot extends Module {
         stage = Stage.None;
         song = null;
         noteBlockPositions.clear();
-        Rotations.stopLooking();
     }
 
     @EventHandler
@@ -344,6 +331,8 @@ public class Notebot extends Module {
                 double x2 = blockPos.getX() + 1;
                 double y2 = blockPos.getY() + 1;
                 double z2 = blockPos.getZ() + 1;
+
+                // Render boxes around noteblocks in use
 
                 Color sideColor;
                 Color lineColor;
@@ -382,6 +371,8 @@ public class Notebot extends Module {
             double z = blockPos.getZ() + 0.5;
 
             pos.set(x, y, z);
+
+            // Render level text logic
 
             String levelText = String.valueOf(state.get(NoteBlock.NOTE));
             String tuneHitsText = null;
@@ -452,6 +443,7 @@ public class Notebot extends Module {
             if (!isPlaying) return;
 
             if (mc.player == null || currentTick > song.getLastTick()) {
+                // Stop the song after it is finished
                 onSongEnd();
                 return;
             }
@@ -472,34 +464,46 @@ public class Notebot extends Module {
         }
     }
 
+    /**
+     * Set up a map of noteblocks positions
+     */
     private void setupNoteblocksMap() {
         noteBlockPositions.clear();
 
+        // Modifiable list of unique notes
         List<Note> uniqueNotesToUse = new ArrayList<>(song.getRequirements());
+        // A map with noteblocks that have incorrect note level
         Map<NoteBlockInstrument, List<BlockPos>> incorrectNoteBlocks = new HashMap<>();
 
+        // Check if there are already tuned noteblocks
         for (var entry : scannedNoteblocks.asMap().entrySet()) {
             Note note = entry.getKey();
             List<BlockPos> noteblocks = new ArrayList<>(entry.getValue());
 
             if (uniqueNotesToUse.contains(note)) {
+                // Add correct noteblock position to a noteBlockPositions
                 noteBlockPositions.put(note, noteblocks.removeFirst());
                 uniqueNotesToUse.remove(note);
             }
 
             if (!noteblocks.isEmpty()) {
+                // Add excess noteblocks for mapping process [note -> block pos]
+
                 if (!incorrectNoteBlocks.containsKey(note.getInstrument())) {
                     incorrectNoteBlocks.put(note.getInstrument(), new ArrayList<>());
                 }
+
                 incorrectNoteBlocks.get(note.getInstrument()).addAll(noteblocks);
             }
         }
 
+        // Map [note -> block pos]
         for (var entry : incorrectNoteBlocks.entrySet()) {
             List<BlockPos> positions = entry.getValue();
 
             if (mode.get() == NotebotUtils.NotebotMode.ExactInstruments) {
                 NoteBlockInstrument inst = entry.getKey();
+
                 List<Note> foundNotes = uniqueNotesToUse.stream()
                     .filter(note -> note.getInstrument() == inst)
                     .collect(Collectors.toList());
@@ -508,13 +512,16 @@ public class Notebot extends Module {
 
                 for (BlockPos pos : positions) {
                     if (foundNotes.isEmpty()) break;
+
                     Note note = foundNotes.removeFirst();
                     noteBlockPositions.put(note, pos);
+
                     uniqueNotesToUse.remove(note);
                 }
             } else {
                 for (BlockPos pos : positions) {
                     if (uniqueNotesToUse.isEmpty()) break;
+
                     Note note = uniqueNotesToUse.removeFirst();
                     noteBlockPositions.put(note, pos);
                 }
@@ -529,6 +536,10 @@ public class Notebot extends Module {
         }
     }
 
+    /**
+     * Set up a tune hits map which tells how many times player needs to
+     * hit noteblock to obtain desired note level
+     */
     private void setupTuneHitsMap() {
         tuneHits.clear();
 
@@ -551,11 +562,13 @@ public class Notebot extends Module {
     public WWidget getWidget(GuiTheme theme) {
         WTable table = theme.table();
 
+        // Open Song GUI
         WButton openSongGUI = table.add(theme.button("Open Song GUI")).expandX().minWidth(100).widget();
         openSongGUI.action = () -> mc.setScreen(theme.notebotSongs());
 
         table.row();
 
+        // Align Center
         WButton alignCenter = table.add(theme.button("Align Center")).expandX().minWidth(100).widget();
         alignCenter.action = () -> {
             if (mc.player == null) return;
@@ -565,8 +578,10 @@ public class Notebot extends Module {
 
         table.row();
 
+        // Label
         status = table.add(theme.label(getStatus())).expandCellX().widget();
 
+        // Pause
         WButton pause = table.add(theme.button(isPlaying ? "Pause" : "Resume")).right().widget();
         pause.action = () -> {
             pause();
@@ -574,12 +589,18 @@ public class Notebot extends Module {
             updateStatus();
         };
 
+        // Stop
         WButton stop = table.add(theme.button("Stop")).right().widget();
         stop.action = this::stop;
 
         return table;
     }
 
+    /**
+     * Gets status for GUI
+     *
+     * @return A status
+     */
     public String getStatus() {
         if (!this.isActive()) return "Module disabled.";
         if (song == null) return "No song loaded.";
@@ -589,6 +610,9 @@ public class Notebot extends Module {
         else return String.format("Stage: %s.", stage.toString());
     }
 
+    /**
+     * Plays a song after loading and tuning
+     */
     public void play() {
         if (mc.player == null) return;
         if (mc.player.getAbilities().creativeMode && playingMode != PlayingMode.Preview) {
@@ -606,7 +630,6 @@ public class Notebot extends Module {
         if (isPlaying) {
             info("Pausing.");
             isPlaying = false;
-            Rotations.stopLooking();
         } else {
             info("Resuming.");
             isPlaying = true;
@@ -617,7 +640,6 @@ public class Notebot extends Module {
         info("Stopping.");
         disableNotebot();
         updateStatus();
-        Rotations.stopLooking();
     }
 
     public void onSongEnd() {
@@ -643,9 +665,13 @@ public class Notebot extends Module {
     public void disableNotebot() {
         resetVariables();
         enable();
-        Rotations.stopLooking();
     }
 
+    /**
+     * Loads and plays song
+     *
+     * @param file Song supported by one of {@link SongDecoder}
+     */
     public void loadSong(File file) {
         enable();
         resetVariables();
@@ -658,6 +684,11 @@ public class Notebot extends Module {
         updateStatus();
     }
 
+    /**
+     * Loads and previews the song
+     *
+     * @param file Song supported by one of {@link SongDecoder}
+     */
     public void previewSong(File file) {
         enable();
         resetVariables();
@@ -670,6 +701,13 @@ public class Notebot extends Module {
         updateStatus();
     }
 
+    /**
+     * Loads and plays song directly
+     *
+     * @param file Song supported by one of {@link SongDecoder}
+     * @param callback Callback that is run when song has been loaded
+     * @return Success
+     */
     public boolean loadFileToMap(File file, Runnable callback) {
         if (!file.exists() || !file.isFile()) {
             error("File not found");
@@ -683,6 +721,7 @@ public class Notebot extends Module {
 
         info("Loading song \"%s\".", FilenameUtils.getBaseName(file.getName()));
 
+        // Start loading song
         loadingSongFuture = CompletableFuture.supplyAsync(() -> {
             try {
                 return SongDecoders.parse(file);
@@ -696,6 +735,7 @@ public class Notebot extends Module {
         long time1 = System.currentTimeMillis();
         loadingSongFuture.whenComplete((song ,ex) -> {
             if (ex == null) {
+                // Song is null only when it times out
                 if (song == null) {
                     error("Loading song '" + FilenameUtils.getBaseName(file.getName()) + "' timed out.");
                     onSongEnd();
@@ -721,12 +761,17 @@ public class Notebot extends Module {
         return true;
     }
 
+    /**
+     * Scans noteblocks nearby and adds them to the map
+     */
     private void scanForNoteblocks() {
         if (mc.interactionManager == null || mc.world == null || mc.player == null) return;
         scannedNoteblocks.clear();
         int min = (int) (-mc.player.getBlockInteractionRange()) - 2;
         int max = (int) mc.player.getBlockInteractionRange() + 2;
 
+        // Scan for noteblocks horizontally
+        // 6^3 kek
         for (int y = min; y < max; y++) {
             for (int x = min; x < max; x++) {
                 for (int z = min; z < max; z++) {
@@ -735,7 +780,9 @@ public class Notebot extends Module {
                     BlockState blockState = mc.world.getBlockState(pos);
                     if (blockState.getBlock() != Blocks.NOTE_BLOCK) continue;
 
+                    // Copied from ServerPlayNetworkHandler#onPlayerInteractBlock
                     if (!mc.player.canInteractWithBlockAt(pos, 1)) continue;
+
                     if (!isValidScanSpot(pos)) continue;
 
                     Note note = NotebotUtils.getNoteFromNoteBlock(blockState, pos, mode.get(), instrumentDetectMode.get().getInstrumentDetectFunction());
@@ -755,6 +802,9 @@ public class Notebot extends Module {
         }
     }
 
+    /**
+     * Tunes noteblocks. This method is called per tick.
+     */
     private void tune() {
         if (tuneHits.isEmpty()) {
             if (anyNoteblockTuned) {
@@ -779,7 +829,6 @@ public class Notebot extends Module {
         ticks = 0;
     }
 
-    // ★★★ 修改了此处：使用瞬时旋转（durationMs = 0）★★★
     private void tuneBlocks() {
         if (mc.world == null || mc.player == null) {
             disableNotebot();
@@ -792,14 +841,14 @@ public class Notebot extends Module {
         int iterations = 0;
         var iterator = tuneHits.entrySet().iterator();
 
+        // Concurrent tuning :o
         while (iterator.hasNext()){
             var entry = iterator.next();
             BlockPos pos = entry.getKey();
             int hitsNumber = entry.getValue();
 
             if (autoRotate.get()) {
-                // 改为瞬时旋转，避免队列堆积导致转头滞后
-                Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), 100, false, 0, 0, () -> tuneNoteblockWithPackets(pos));
+                Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), 100, () -> tuneNoteblockWithPackets(pos));
             } else {
                 this.tuneNoteblockWithPackets(pos);
             }
@@ -820,7 +869,9 @@ public class Notebot extends Module {
     }
 
     private void tuneNoteblockWithPackets(BlockPos pos) {
+        // We don't need to raycast here. Server handles this packet fine
         mc.interactionManager.sendSequencedPacket(mc.world, (sequence) -> new PlayerInteractBlockC2SPacket(Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(pos), Direction.DOWN, pos, false), sequence));
+
         anyNoteblockTuned = true;
     }
 
@@ -840,20 +891,24 @@ public class Notebot extends Module {
         Collection<Note> notes = song.getNotesMap().get(this.currentTick);
         if (!notes.isEmpty()) {
 
+            // Rotate player's head
             if (autoRotate.get()) {
                 Optional<Note> firstNote = notes.stream().findFirst();
                 if (firstNote.isPresent()) {
                     BlockPos firstPos = noteBlockPositions.get(firstNote.get());
+
                     if (firstPos != null) {
-                        Rotations.lookAt(firstPos, rotateSmoothness.get().floatValue());
+                        Rotations.rotate(Rotations.getYaw(firstPos), Rotations.getPitch(firstPos));
                     }
                 }
             }
 
+            // Swing arm
             if (swingArm.get()) {
                 mc.player.swingHand(Hand.MAIN_HAND);
             }
 
+            // Play notes
             for (Note note : notes) {
                 BlockPos pos = noteBlockPositions.get(note);
                 if (pos == null) {
@@ -882,6 +937,12 @@ public class Notebot extends Module {
         return mc.world.getBlockState(pos.up()).isAir();
     }
 
+    /**
+     * Gets an NoteBlockInstrument from Note Map
+     *
+     * @param inst An instrument
+     * @return A new instrument mapped by instrument given in parameters
+     */
     @Nullable
     public NoteBlockInstrument getMappedInstrument(@NotNull NoteBlockInstrument inst) {
         if (mode.get() == NotebotUtils.NotebotMode.ExactInstruments) {

@@ -11,10 +11,7 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.player.InstantRebreak;
 import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.Utils;
-import meteordevelopment.meteorclient.utils.player.FindItemResult;
-import meteordevelopment.meteorclient.utils.player.InvUtils;
-import meteordevelopment.meteorclient.utils.player.Rotations;
-import meteordevelopment.meteorclient.utils.player.SlotUtils;
+import meteordevelopment.meteorclient.utils.player.*;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.*;
@@ -39,6 +36,7 @@ import net.minecraft.util.shape.VoxelShapes;
 import net.minecraft.world.LightType;
 import net.minecraft.world.World;
 
+import static meteordevelopment.meteorclient.MeteorClient.ADDON;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 @SuppressWarnings("ConstantConditions")
@@ -114,8 +112,6 @@ public class BlockUtils {
                 Rotations.getPitch(hitPos),
                 rotationPriority,
                 false,
-                200,
-                0,
                 () -> {
                     InvUtils.swap(slot, swapBack);
                     interact(bhr, hand, swingHand);
@@ -127,7 +123,6 @@ public class BlockUtils {
             interact(bhr, hand, swingHand);
             if (swapBack) InvUtils.swapBack();
         }
-
         return true;
     }
 
@@ -175,7 +170,7 @@ public class BlockUtils {
         // 实际点击的面：支撑方块上朝向目标方块的面（即 face 的反方向）
         Direction clickFace = face.getOpposite();
 
-        Vec3d hitPos = Rotations.getFaceCenter(supportPos, clickFace);
+        Vec3d hitPos = Aim.getFaceCenter(supportPos, clickFace);
         BlockHitResult bhr = new BlockHitResult(hitPos, clickFace, supportPos, false);
 
         if (rotate) {
@@ -184,8 +179,6 @@ public class BlockUtils {
                 Rotations.getPitch(hitPos),
                 rotationPriority,
                 false,
-                200,
-                0,
                 () -> {
                     InvUtils.swap(slot, swapBack);
                     interact(bhr, hand, swingHand);

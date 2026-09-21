@@ -16,6 +16,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.entity.EntityUtils;
+import meteordevelopment.meteorclient.utils.player.Aim;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
@@ -91,9 +92,6 @@ public class NoFall extends Module {
         .build()
     );
 
-    // Place 模式用
-    private boolean prePathManagerNoFall;
-
     // Vanilla 落地水状态机
     private enum VanillaState {
         IDLE,
@@ -105,13 +103,13 @@ public class NoFall extends Module {
     private VanillaState vanillaState = VanillaState.IDLE;
     private float vanillaOriginalYaw;
     private float vanillaOriginalPitch;
-    private int vanillaPrevSlot;
-    private BlockPos vanillaTargetPos;    // 放水目标位置（仅用于放水）
+    private int vanillaPrevSlot = -1;
+    private BlockPos vanillaTargetPos;
     private boolean aimingReady;
 
     private static final double AIM_DISTANCE = 8.0;
     private static final double CLICK_DISTANCE = 4.5;
-    private static final int WATER_SEARCH_RADIUS = 5; // 搜索最近水源的半径
+    private static final int WATER_SEARCH_RADIUS = 5;
 
     public NoFall() {
         super(Categories.Movement, "no-fall", "Attempts to prevent you from taking fall damage.");
@@ -119,16 +117,24 @@ public class NoFall extends Module {
 
     @Override
     public void onActivate() {
-
-        if (mode.get() == Mode.Packet) PathManagers.get().getSettings().getNoFall().set(true);
+        if (mode.get() == Mode.Packet && PathManagers.get() != null && PathManagers.get().getSettings() != null) {
+            PathManagers.get().getSettings().getNoFall().set(true);
+        }
         vanillaState = VanillaState.IDLE;
         vanillaTargetPos = null;
         aimingReady = false;
+        vanillaPrevSlot = -1;
+    }
+
+    @Override
+    public void onDeactivate() {
+        Aim.stopLooking();
+        if (mc.options != null) mc.options.useKey.setPressed(false);
     }
 
     @EventHandler
     private void onSendPacket(PacketEvent.Send event) {
-        if (mc.player == null) return;
+        if (mc.player == null || mc.world == null) return;
         if (pauseOnMace.get() && mc.player.getMainHandStack().getItem() instanceof MaceItem) return;
         if (mc.player.getAbilities().creativeMode
             || !(event.packet instanceof PlayerMoveC2SPacket)
@@ -146,6 +152,7 @@ public class NoFall extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        if (mc.player == null || mc.world == null || mc.options == null) return;
         if (!Utils.canUpdate()) return;
 
         if (mc.player.getAbilities().creativeMode) return;
@@ -156,108 +163,115 @@ public class NoFall extends Module {
             if (vanillaState == VanillaState.AIMING || vanillaState == VanillaState.DONE ||
                 (vanillaState == VanillaState.EXECUTING && mc.player.isOnGround())) {
 
-                if (vanillaState == VanillaState.AIMING && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                    if (swapBack.get()) {
-                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
-                    }
+                if (vanillaState == VanillaState.AIMING
+                    && vanillaPrevSlot >= 0
+                    && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()
+                    && swapBack.get()) {
+                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
                 }
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
                 aimingReady = false;
+                vanillaPrevSlot = -1;
             }
+            return;
         }
 
         // ===================== Vanilla 模式 =====================
-        else if (mode.get() == Mode.Vanilla) {
-            if (mc.player.isOnGround() || mc.player.fallDistance <= 0.5f) return;
-            if (mc.player.getAbilities().flying || mc.player.isGliding() || EntityUtils.isAboveWater(mc.player) || mc.currentScreen != null) return;
-            if (mc.player.getVelocity().y >= 0) return;
+        if (mode.get() != Mode.Vanilla) return;
+        if (mc.player.getAbilities().flying
+            || mc.player.isGliding()
+            || EntityUtils.isAboveWater(mc.player)
+            || mc.currentScreen != null) return;
+        if (mc.player.getVelocity().y >= 0) return;
 
-            long duration = Math.max(1, (11 - rotationSpeed.get()) * 20L);
+        long duration = Math.max(1, (11 - rotationSpeed.get()) * 20L);
 
-            // IDLE
-            if (vanillaState == VanillaState.IDLE) {
-                if (mc.player.fallDistance <= minFallDistance.get()) return;
+        // IDLE
+        if (vanillaState == VanillaState.IDLE) {
+            if (mc.player.fallDistance <= minFallDistance.get()) return;
 
-                Vec3d start = mc.player.getEntityPos();
-                Vec3d end = start.subtract(0, 16, 0);
-                BlockHitResult hit = mc.world.raycast(new RaycastContext(
-                    start, end,
-                    RaycastContext.ShapeType.COLLIDER,
-                    RaycastContext.FluidHandling.NONE,
-                    mc.player
-                ));
+            Vec3d start = mc.player.getEntityPos();
+            Vec3d end = start.subtract(0, 16, 0);
+            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                start, end,
+                RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,
+                mc.player
+            ));
 
-                if (hit.getType() != HitResult.Type.BLOCK) return;
-                double distToGround = start.y - hit.getPos().y;
-                if (distToGround <= 0 || distToGround >= AIM_DISTANCE) return;
+            if (hit.getType() != HitResult.Type.BLOCK) return;
+            double distToGround = start.y - hit.getPos().y;
+            if (distToGround <= 0 || distToGround >= AIM_DISTANCE) return;
 
-                FindItemResult waterBucket = InvUtils.findInHotbar(Items.WATER_BUCKET);
-                if (!waterBucket.found()) return;
+            FindItemResult waterBucket = InvUtils.findInHotbar(Items.WATER_BUCKET);
+            if (!waterBucket.found()) return;
 
-                vanillaOriginalYaw = mc.player.getYaw();
-                vanillaOriginalPitch = mc.player.getPitch();
-                vanillaPrevSlot = mc.player.getInventory().getSelectedSlot();
-                vanillaTargetPos = hit.getBlockPos().up();  // 记录放水位置
+            vanillaOriginalYaw = mc.player.getYaw();
+            vanillaOriginalPitch = mc.player.getPitch();
+            vanillaPrevSlot = mc.player.getInventory().getSelectedSlot();
+            vanillaTargetPos = hit.getBlockPos().up();
 
-                mc.player.getInventory().setSelectedSlot(waterBucket.slot());
+            mc.player.getInventory().setSelectedSlot(waterBucket.slot());
 
+            aimingReady = false;
+            // ★ 用 Aim.rotate（带动画）
+            Aim.rotate(
+                Rotations.getYaw(vanillaTargetPos),
+                Rotations.getPitch(vanillaTargetPos),
+                80, true, duration,
+                () -> aimingReady = true
+            );
+
+            vanillaState = VanillaState.AIMING;
+        }
+
+        // AIMING
+        else if (vanillaState == VanillaState.AIMING) {
+            if (mc.player.isOnGround() || mc.player.fallDistance <= 1.5f) {
+                if (swapBack.get() && vanillaPrevSlot >= 0
+                    && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                }
+                vanillaState = VanillaState.IDLE;
+                vanillaTargetPos = null;
                 aimingReady = false;
-                Rotations.rotate(
-                    Rotations.getYaw(vanillaTargetPos),
-                    Rotations.getPitch(vanillaTargetPos),
-                    80, true, duration,
-                    () -> aimingReady = true
-                );
-
-                vanillaState = VanillaState.AIMING;
+                vanillaPrevSlot = -1;
+                return;
             }
 
-            // AIMING
-            else if (vanillaState == VanillaState.AIMING) {
-                if (mc.player.isOnGround() || mc.player.fallDistance <= 1.5f) {
-                    if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
-                    }
-                    vanillaState = VanillaState.IDLE;
-                    vanillaTargetPos = null;
-                    aimingReady = false;
-                    return;
-                }
+            if (onlyLooking.get() && !aimingReady) return;
 
-                if (onlyLooking.get() && !aimingReady) return;
+            if (mc.crosshairTarget instanceof BlockHitResult blockHit
+                && blockHit.getType() == HitResult.Type.BLOCK) {
+                Vec3d eyes = mc.player.getCameraPosVec(1.0F);
+                double dist = eyes.distanceTo(blockHit.getPos());
+                if (dist <= CLICK_DISTANCE) {
+                    vanillaState = VanillaState.EXECUTING;
 
-                if (mc.crosshairTarget instanceof BlockHitResult blockHit && blockHit.getType() == HitResult.Type.BLOCK) {
-                    Vec3d eyes = mc.player.getCameraPosVec(1.0F);
-                    double dist = eyes.distanceTo(blockHit.getPos());
-                    if (dist <= CLICK_DISTANCE) {
-                        vanillaState = VanillaState.EXECUTING;
-
-                        // 放水
-                        mc.options.useKey.setPressed(true);
-                        new Thread(() -> {
-                            try { Thread.sleep(50); } catch (InterruptedException ignored) {}
-                            mc.options.useKey.setPressed(false);
-                            // 放水完成，开始收水流程
-                            mc.execute(() -> attemptRetrieve(duration));
-                        }).start();
-                    }
+                    mc.options.useKey.setPressed(true);
+                    new Thread(() -> {
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                        mc.execute(() -> {
+                            if (mc.options != null) mc.options.useKey.setPressed(false);
+                            attemptRetrieve(duration);
+                        });
+                    }).start();
                 }
             }
         }
     }
 
-    /**
-     * 寻找离玩家最近的水源方块，用于动态收水
-     */
     private BlockPos findNearestWater() {
+        if (mc.player == null || mc.world == null) return null;
+
         BlockPos playerPos = mc.player.getBlockPos();
         BlockPos nearest = null;
         double nearestDist = Double.MAX_VALUE;
         Vec3d playerVec = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
 
         for (int dx = -WATER_SEARCH_RADIUS; dx <= WATER_SEARCH_RADIUS; dx++) {
-            for (int dy = -2; dy <= 2; dy++) {  // 垂直范围小，水源一般在脚底或稍低
+            for (int dy = -2; dy <= 2; dy++) {
                 for (int dz = -WATER_SEARCH_RADIUS; dz <= WATER_SEARCH_RADIUS; dz++) {
                     BlockPos pos = playerPos.add(dx, dy, dz);
                     if (mc.world.getBlockState(pos).getBlock() == Blocks.WATER) {
@@ -273,50 +287,57 @@ public class NoFall extends Module {
         return nearest;
     }
 
-    /**
-     * 尝试收水：动态定位最近水源 → 瞄准 → 右键收水 → 检查是否成功 → 失败重试
-     */
     private void attemptRetrieve(long duration) {
-        // 动态查找最近水源
+        if (mc.player == null || mc.world == null || mc.options == null) return;
+
         BlockPos currentWater = findNearestWater();
 
-        // 找不到水源，放弃收水，直接转回视角，并根据swapBack决定是否恢复槽位
         if (currentWater == null) {
-            if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+            if (swapBack.get() && vanillaPrevSlot >= 0
+                && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
                 mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
             }
-            Rotations.rotate(vanillaOriginalYaw, vanillaOriginalPitch, (int) rotationSpeed.get().longValue(), false, duration, null);
+            // ★ Aim.rotate
+            Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch, rotationSpeed.get(), false, duration, null);
             vanillaState = VanillaState.DONE;
             vanillaTargetPos = null;
             aimingReady = false;
+            vanillaPrevSlot = -1;
             return;
         }
 
-        // 瞄准找到的水源
-        Rotations.rotate(
+        // ★ Aim.rotate
+        Aim.rotate(
             Rotations.getYaw(currentWater),
             Rotations.getPitch(currentWater),
             80, false, duration,
             () -> {
-                // 执行收水动作
+                if (mc.player == null || mc.options == null) return;
+
                 mc.options.useKey.setPressed(true);
                 new Thread(() -> {
                     try { Thread.sleep(50); } catch (InterruptedException ignored) {}
-                    mc.options.useKey.setPressed(false);
+                    mc.execute(() -> {
+                        if (mc.player == null || mc.options == null) return;
 
-                    // 恢复原始槽位（受swapBack控制）
-                    if (swapBack.get() && vanillaPrevSlot >= 0 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                        mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
-                    }
-                    Rotations.rotate(vanillaOriginalYaw, vanillaOriginalPitch, (int) rotationSpeed.get().longValue(), false, duration, null);
-                    vanillaState = VanillaState.DONE;
-                    vanillaTargetPos = null;
-                    aimingReady = false;
+                        mc.options.useKey.setPressed(false);
+
+                        if (swapBack.get() && vanillaPrevSlot >= 0
+                            && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+                            mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                        }
+                        // ★ Aim.rotate
+                        Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch,
+                            rotationSpeed.get(), false, duration, null);
+                        vanillaState = VanillaState.DONE;
+                        vanillaTargetPos = null;
+                        aimingReady = false;
+                        vanillaPrevSlot = -1;
+                    });
                 }).start();
 
-                // Disable module after executing
-                if (disabled.get()) {
-                    this.toggle();
+                if (disabled.get() && isActive()) {
+                    toggle();
                 }
             }
         );

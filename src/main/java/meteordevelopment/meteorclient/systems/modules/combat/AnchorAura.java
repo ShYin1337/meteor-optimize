@@ -18,7 +18,7 @@ import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
-import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.player.Aim;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -119,7 +119,7 @@ public class AnchorAura extends Module {
 
     @Override
     public void onDeactivate() {
-        Rotations.stopLooking();
+        Aim.stopLooking();
         reset();
     }
 
@@ -143,7 +143,7 @@ public class AnchorAura extends Module {
         }
 
         if (mc.player.isUsingItem() || mc.interactionManager.isBreakingBlock()) {
-            Rotations.stopLooking();
+            Aim.stopLooking();
             return;
         }
 
@@ -151,19 +151,19 @@ public class AnchorAura extends Module {
             case IDLE -> {
                 target = TargetUtils.getPlayerTarget(targetRange.get(), targetPriority.get());
                 if (target == null) {
-                    Rotations.stopLooking();
+                    Aim.stopLooking();
                     return;
                 }
                 if (findAndPrepareAction()) {
                     float smooth = rotationSpeed.get() / 10f;
                     // ★ 放置新锚时使用 lookAtRaytrace 精确瞄准支撑面 ★
                     if (placingNew && supportPos != null && placeFace != null) {
-                        if (!Rotations.lookAtRaytrace(supportPos, placeFace, smooth, placeRange.get())) {
+                        if (!Aim.lookAtRaytrace(supportPos, placeFace, smooth, placeRange.get())) {
                             // 如果 ray trace 失败，回退到普通 lookAt
-                            Rotations.lookAt(aimPoint, smooth);
+                            Aim.lookAt(aimPoint, smooth);
                         }
                     } else {
-                        Rotations.lookAt(aimPoint, smooth);
+                        Aim.lookAt(aimPoint, smooth);
                     }
                     retryTimer = 5;
                     if (placingNew) {
@@ -181,7 +181,7 @@ public class AnchorAura extends Module {
                         }
                     }
                 } else {
-                    Rotations.stopLooking();
+                    Aim.stopLooking();
                     state = State.RESET;
                     resetTimer = resetDelay.get();
                 }
@@ -204,7 +204,7 @@ public class AnchorAura extends Module {
                 int slot = anchor.slot();
                 if (slot < 0 || slot > 8) { enterReset(); return; }
 
-                Rotations.stopLooking();
+                Aim.stopLooking();
                 int prevSlot = mc.player.getInventory().getSelectedSlot();
                 mc.player.getInventory().setSelectedSlot(slot);
                 BlockUtils.place(currentPos, anchor, false, 50, true, false, false);
@@ -218,7 +218,7 @@ public class AnchorAura extends Module {
                     state = State.CHARGE_ANCHOR;
                     chargeTimer = chargeDelay.get();
                     // 充电后继续使用 aimPoint 瞄准锚本身
-                    Rotations.lookAt(aimPoint, rotationSpeed.get() / 10f);
+                    Aim.lookAt(aimPoint, rotationSpeed.get() / 10f);
                     retryTimer = 3;
                 } else {
                     enterReset();
@@ -241,7 +241,7 @@ public class AnchorAura extends Module {
                 int slot = glow.slot();
                 if (slot < 0 || slot > 8) { enterReset(); return; }
 
-                Rotations.stopLooking();
+                Aim.stopLooking();
                 int prevSlot = mc.player.getInventory().getSelectedSlot();
                 mc.player.getInventory().setSelectedSlot(slot);
                 BlockUtils.interact(new BlockHitResult(currentPos.toCenterPos(), BlockUtils.getDirection(currentPos), currentPos, true), Hand.MAIN_HAND, true);
@@ -255,7 +255,7 @@ public class AnchorAura extends Module {
                 if (currentState.getBlock() == Blocks.RESPAWN_ANCHOR && currentState.get(Properties.CHARGES) > 0) {
                     state = State.BREAK_ANCHOR;
                     breakTimer = breakDelay.get();
-                    Rotations.lookAt(aimPoint, rotationSpeed.get() / 10f);
+                    Aim.lookAt(aimPoint, rotationSpeed.get() / 10f);
                     retryTimer = 3;
                 } else {
                     enterReset();
@@ -287,7 +287,7 @@ public class AnchorAura extends Module {
                 }
                 if (useSlot < 0 || useSlot > 8) { enterReset(); return; }
 
-                Rotations.stopLooking();
+                Aim.stopLooking();
                 int prevSlot = mc.player.getInventory().getSelectedSlot();
                 if (detonator.found()) mc.player.getInventory().setSelectedSlot(useSlot);
                 BlockUtils.interact(new BlockHitResult(currentPos.toCenterPos(), BlockUtils.getDirection(currentPos), currentPos, true), Hand.MAIN_HAND, true);
@@ -325,7 +325,7 @@ public class AnchorAura extends Module {
     private void enterReset() {
         state = State.RESET;
         resetTimer = resetDelay.get();
-        Rotations.stopLooking();
+        Aim.stopLooking();
     }
 
     private boolean findAndPrepareAction() {
@@ -412,7 +412,7 @@ public class AnchorAura extends Module {
             BlockState supportState = mc.world.getBlockState(support);
             if (!supportState.isSolidBlock(mc.world, support)) continue;
 
-            Vec3d faceCenter = Rotations.getFaceCenter(support, dir);
+            Vec3d faceCenter = Aim.getFaceCenter(support, dir);
             Vec3d toPlayer = eye.subtract(Vec3d.ofCenter(support)).normalize();
             Vec3d normal = Vec3d.of(dir.getVector());
             if (normal.dotProduct(toPlayer) <= 0) continue;
@@ -440,10 +440,10 @@ public class AnchorAura extends Module {
             if (normal.dotProduct(toPlayer) <= 0) continue;
             validFaces.add(dir);
         }
-        validFaces.sort(Comparator.comparingDouble(face -> eye.distanceTo(Rotations.getFaceCenter(pos, face))));
+        validFaces.sort(Comparator.comparingDouble(face -> eye.distanceTo(Aim.getFaceCenter(pos, face))));
 
         for (Direction face : validFaces) {
-            Vec3d center = Rotations.getFaceCenter(pos, face);
+            Vec3d center = Aim.getFaceCenter(pos, face);
             if (eye.distanceTo(center) <= range) return center;
         }
         return null;
