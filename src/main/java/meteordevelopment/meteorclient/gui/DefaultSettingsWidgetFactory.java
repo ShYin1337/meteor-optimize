@@ -26,6 +26,7 @@ import meteordevelopment.meteorclient.systems.hud.elements.keyboard.KeyboardHud;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.client.resource.language.I18n;
+import net.minecraft.sound.SoundEvent;
 import org.apache.commons.lang3.Strings;
 
 import java.util.ArrayList;
@@ -61,6 +62,7 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
         factories.put(PacketListSetting.class, (table, setting) -> packetListW(table, (PacketListSetting) setting));
         factories.put(ParticleTypeListSetting.class, (table, setting) -> particleTypeListW(table, (ParticleTypeListSetting) setting));
         factories.put(SoundEventListSetting.class, (table, setting) -> soundEventListW(table, (SoundEventListSetting) setting));
+        factories.put(SoundEventSetting.class, (table, setting) -> soundEventW(table, (SoundEventSetting) setting));
         factories.put(StatusEffectAmplifierMapSetting.class, (table, setting) -> statusEffectAmplifierMapW(table, (StatusEffectAmplifierMapSetting) setting));
         factories.put(StatusEffectListSetting.class, (table, setting) -> statusEffectListW(table, (StatusEffectListSetting) setting));
         factories.put(StorageBlockListSetting.class, (table, setting) -> storageBlockListW(table, (StorageBlockListSetting) setting));
@@ -81,16 +83,13 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
 
         List<RemoveInfo> removeInfoList = new ArrayList<>();
 
-        // Add all settings
         for (SettingGroup group : settings.groups) {
             group(list, group, filter, removeInfoList);
         }
 
-        // Calculate width and set it as minimum width
         list.calculateSize();
         list.minWidth = list.width;
 
-        // Remove hidden settings
         for (RemoveInfo removeInfo : removeInfoList) {
             removeInfo.remove(list);
         }
@@ -98,7 +97,6 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
         return list;
     }
 
-    // If a different theme uses has different heights of widgets this can method can be overwritten to account for it in the setting titles
     protected double settingTitleTopMargin() {
         return 6;
     }
@@ -320,6 +318,27 @@ public class DefaultSettingsWidgetFactory extends SettingsWidgetFactory {
 
     private void soundEventListW(WTable table, SoundEventListSetting setting) {
         selectW(table, setting, () -> mc.setScreen(new SoundEventListSettingScreen(theme, setting)));
+    }
+
+    private void soundEventW(WTable table, SoundEventSetting setting) {
+        WHorizontalList list = table.add(theme.horizontalList()).expandX().widget();
+
+        WLabel label = list.add(theme.label(soundEventName(setting.get()))).expandX().widget();
+
+        WButton select = list.add(theme.button("Select")).widget();
+        select.action = () -> {
+            SoundEventSettingScreen screen = new SoundEventSettingScreen(theme, setting);
+            screen.onClosed(() -> label.set(soundEventName(setting.get())));
+
+            mc.setScreen(screen);
+        };
+
+        reset(table, setting, () -> label.set(soundEventName(setting.get())));
+    }
+
+    private static String soundEventName(SoundEvent event) {
+        if (event == null) return "None";
+        return event.id().getPath();
     }
 
     private void statusEffectAmplifierMapW(WTable table, StatusEffectAmplifierMapSetting setting) {

@@ -7,6 +7,7 @@ package meteordevelopment.meteorclient.systems.modules.misc;
 
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.EntityAddedEvent;
 import meteordevelopment.meteorclient.events.entity.EntityRemovedEvent;
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
@@ -30,8 +31,7 @@ import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerListS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerRemoveS2CPacket;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.sound.SoundEvents;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
@@ -140,6 +140,24 @@ public class Notifier extends Module {
         .build()
     );
 
+    private final Setting<SoundEvent> visualRangeSound = sgVisualRange.add(new SoundEventSetting.Builder()
+        .name("sound-event")
+        .description("Sound played when an entity enters or leaves your visual range.")
+        .defaultValue(MeteorClient.SOUND_WARNING)
+        .visible(visualMakeSound::get)
+        .build()
+    );
+
+    private final Setting<Double> visualRangeSoundVolume = sgVisualRange.add(new DoubleSetting.Builder()
+        .name("sound-volume")
+        .description("Volume of the visual range sound.")
+        .defaultValue(0.5)
+        .min(0.0)
+        .sliderRange(0.0, 1.0)
+        .visible(visualMakeSound::get)
+        .build()
+    );
+
     // Pearl
 
     private final Setting<Boolean> pearl = sgPearl.add(new BoolSetting.Builder()
@@ -211,7 +229,7 @@ public class Notifier extends Module {
                     ChatUtils.sendMsg(event.entity.getId() + 100, Formatting.GRAY, "(highlight)%s(default) has entered your visual range!", event.entity.getName().getString());
 
                     if (visualMakeSound.get())
-                        mc.world.playSoundFromEntity(mc.player, mc.player, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, SoundCategory.AMBIENT, 3.0F, 1.0F);
+                        MeteorClient.playSound(visualRangeSound.get(), visualRangeSoundVolume.get().floatValue());
                 }
             } else {
                 MutableText text = Text.literal(event.entity.getType().getName().getString()).formatted(Formatting.WHITE);
@@ -235,7 +253,7 @@ public class Notifier extends Module {
                     ChatUtils.sendMsg(event.entity.getId() + 100, Formatting.GRAY, "(highlight)%s(default) has left your visual range!", event.entity.getName().getString());
 
                     if (visualMakeSound.get())
-                        mc.world.playSoundFromEntity(mc.player, mc.player, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, SoundCategory.AMBIENT, 3.0F, 1.0F);
+                        MeteorClient.playSound(visualRangeSound.get(), visualRangeSoundVolume.get().floatValue());
                 }
             } else {
                 MutableText text = Text.literal(event.entity.getType().getName().getString()).formatted(Formatting.WHITE);

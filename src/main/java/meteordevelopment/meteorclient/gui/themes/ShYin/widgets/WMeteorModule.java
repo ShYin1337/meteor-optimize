@@ -5,6 +5,7 @@
 
 package meteordevelopment.meteorclient.gui.themes.ShYin.widgets;
 
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.gui.renderer.GuiRenderer;
 import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorGuiTheme;
 import meteordevelopment.meteorclient.gui.themes.ShYin.MeteorWidget;
@@ -24,8 +25,9 @@ public class WMeteorModule extends WPressable implements MeteorWidget {
     private double titleWidth;
 
     private double animationProgress1;
-
     private double animationProgress2;
+
+    private boolean lastMouseOver = false;
 
     public WMeteorModule(Module module, String title) {
         this.module = module;
@@ -64,6 +66,12 @@ public class WMeteorModule extends WPressable implements MeteorWidget {
 
     @Override
     protected void onRender(GuiRenderer renderer, double mouseX, double mouseY, double delta) {
+        // Play hover sound when the mouse just entered this module entry
+        if (mouseOver && !lastMouseOver) {
+            MeteorClient.playSound(MeteorClient.SOUND_HOVER, 1.0F);
+        }
+        lastMouseOver = mouseOver;
+
         MeteorGuiTheme theme = theme();
         double pad = pad();
 

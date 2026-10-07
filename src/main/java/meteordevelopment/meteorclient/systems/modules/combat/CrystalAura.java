@@ -1341,6 +1341,10 @@ public class CrystalAura extends Module {
         }
     }
 
+    public List<LivingEntity> getTargets() {
+        return targets;
+    }
+
     public enum YawStepMode {
         Break,
         All,

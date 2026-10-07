@@ -1,0 +1,13 @@
+{
+  "click":      { "sounds": ["meteor-client:click"] },
+  "cod":        { "sounds": ["meteor-client:cod"] },
+  "css":        { "sounds": ["meteor-client:css"] },
+  "hover":      { "sounds": ["meteor-client:hover"] },
+  "icq":        { "sounds": ["meteor-client:icq"] },
+  "neverlose":  { "sounds": ["meteor-client:neverlose"] },
+  "rclick":     { "sounds": ["meteor-client:rclick"] },
+  "stalker":    { "sounds": ["meteor-client:stalker"] },
+  "steam":      { "sounds": ["meteor-client:steam"] },
+  "toolbox":    { "sounds": ["meteor-client:toolbox"] },
+  "warning":    { "sounds": ["meteor-client:warning"] }
+}

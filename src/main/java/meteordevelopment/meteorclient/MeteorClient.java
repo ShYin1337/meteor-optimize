@@ -37,6 +37,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.metadata.ModMetadata;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ChatScreen;
+import net.minecraft.client.sound.PositionedSoundInstance;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.util.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +46,7 @@ import org.spongepowered.asm.mixin.MixinEnvironment;
 
 import java.io.File;
 import java.lang.invoke.MethodHandles;
+import java.util.List;
 
 public class MeteorClient implements ClientModInitializer {
     public static final String MOD_ID = "meteor-client";
@@ -59,6 +62,26 @@ public class MeteorClient implements ClientModInitializer {
     public static final IEventBus EVENT_BUS = new EventBus();
     public static final File FOLDER = FabricLoader.getInstance().getGameDir().resolve(MOD_ID).toFile();
     public static final Logger LOG;
+
+    // ---- Custom sounds (constructed directly, not registered) ----
+    public static final SoundEvent SOUND_CLICK     = SoundEvent.of(Identifier.of(MOD_ID, "click"));
+    public static final SoundEvent SOUND_COD       = SoundEvent.of(Identifier.of(MOD_ID, "cod"));
+    public static final SoundEvent SOUND_CSS       = SoundEvent.of(Identifier.of(MOD_ID, "css"));
+    public static final SoundEvent SOUND_HOVER     = SoundEvent.of(Identifier.of(MOD_ID, "hover"));
+    public static final SoundEvent SOUND_ICQ       = SoundEvent.of(Identifier.of(MOD_ID, "icq"));
+    public static final SoundEvent SOUND_NEVERLOSE = SoundEvent.of(Identifier.of(MOD_ID, "neverlose"));
+    public static final SoundEvent SOUND_RCLICK    = SoundEvent.of(Identifier.of(MOD_ID, "rclick"));
+    public static final SoundEvent SOUND_STALKER   = SoundEvent.of(Identifier.of(MOD_ID, "stalker"));
+    public static final SoundEvent SOUND_STEAM     = SoundEvent.of(Identifier.of(MOD_ID, "steam"));
+    public static final SoundEvent SOUND_TOOLBOX   = SoundEvent.of(Identifier.of(MOD_ID, "toolbox"));
+    public static final SoundEvent SOUND_WARNING   = SoundEvent.of(Identifier.of(MOD_ID, "warning"));
+
+    /** All custom sounds. */
+    public static final List<SoundEvent> CUSTOM_SOUNDS = List.of(
+        SOUND_CLICK, SOUND_COD, SOUND_CSS, SOUND_HOVER, SOUND_ICQ,
+        SOUND_NEVERLOSE, SOUND_RCLICK, SOUND_STALKER, SOUND_STEAM,
+        SOUND_TOOLBOX, SOUND_WARNING
+    );
 
     static {
         MOD_META = FabricLoader.getInstance().getModContainer(MOD_ID).orElseThrow().getMetadata();
@@ -196,5 +219,21 @@ public class MeteorClient implements ClientModInitializer {
 
     public static Identifier identifier(String path) {
         return Identifier.of(MeteorClient.MOD_ID, path);
+    }
+
+    // ---- Sounds ----
+
+    /** Plays a sound. volume range 0~1, pitch default 1.0. */
+    public static void playSound(SoundEvent event, float volume, float pitch) {
+        if (mc == null || event == null) return;
+        mc.getSoundManager().play(PositionedSoundInstance.master(event, pitch, volume));
+    }
+
+    public static void playSound(SoundEvent event, float volume) {
+        playSound(event, volume, 1.0F);
+    }
+
+    public static void playSound(SoundEvent event) {
+        playSound(event, 1.0F, 1.0F);
     }
 }

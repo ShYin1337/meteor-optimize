@@ -5,7 +5,9 @@
 
 package meteordevelopment.meteorclient.systems.modules.render;
 
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.entity.EntityAddedEvent;
+import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -15,6 +17,10 @@ import meteordevelopment.meteorclient.renderer.text.TextRenderer;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.systems.modules.combat.AnchorAura;
+import meteordevelopment.meteorclient.systems.modules.combat.CrystalAura;
+import meteordevelopment.meteorclient.systems.modules.combat.KillAura;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.render.NametagUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
@@ -22,12 +28,16 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.world.dimension.DimensionType;
 import org.joml.Vector3d;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public class LogoutSpots extends Module {
@@ -37,6 +47,7 @@ public class LogoutSpots extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgRender = settings.createGroup("Render");
+    private final SettingGroup sgNotify = settings.createGroup("Notify");
 
     // General
 
@@ -92,10 +103,49 @@ public class LogoutSpots extends Module {
         .build()
     );
 
+    // Notify
+
+    private final Setting<Boolean> notifyAttackedLogout = sgNotify.add(new BoolSetting.Builder()
+        .name("attack-logout-sound")
+        .description("Plays a sound when a player you recently attacked logs out.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> attackLogoutTimeout = sgNotify.add(new IntSetting.Builder()
+        .name("attack-timeout")
+        .description("Milliseconds after attacking a player during which their logout counts.")
+        .defaultValue(30000)
+        .min(1000)
+        .sliderRange(1000, 60000)
+        .visible(notifyAttackedLogout::get)
+        .build()
+    );
+
+    private final Setting<SoundEvent> attackLogoutSound = sgNotify.add(new SoundEventSetting.Builder()
+        .name("attack-logout-sound-event")
+        .description("Sound played when an attacked player logs out.")
+        .defaultValue(MeteorClient.SOUND_ICQ)
+        .visible(notifyAttackedLogout::get)
+        .build()
+    );
+
+    private final Setting<Double> attackLogoutVolume = sgNotify.add(new DoubleSetting.Builder()
+        .name("attack-logout-sound-volume")
+        .description("Volume of the logout sound.")
+        .defaultValue(1.0)
+        .min(0.0)
+        .sliderRange(0.0, 1.0)
+        .visible(notifyAttackedLogout::get)
+        .build()
+    );
+
     private final List<Entry> players = new ArrayList<>();
 
     private final List<PlayerListEntry> lastPlayerList = new ArrayList<>();
     private final List<PlayerEntity> lastPlayers = new ArrayList<>();
+
+    private final Map<UUID, Long> attackedPlayers = new HashMap<>();
 
     private int timer;
     private DimensionType lastDimension;
@@ -112,12 +162,15 @@ public class LogoutSpots extends Module {
 
         timer = 10;
         lastDimension = mc.world.getDimension();
+
+        attackedPlayers.clear();
     }
 
     @Override
     public void onDeactivate() {
         players.clear();
         lastPlayerList.clear();
+        attackedPlayers.clear();
     }
 
     private void updateLastPlayers() {
@@ -125,6 +178,19 @@ public class LogoutSpots extends Module {
         for (Entity entity : mc.world.getEntities()) {
             if (entity instanceof PlayerEntity) lastPlayers.add((PlayerEntity) entity);
         }
+    }
+
+    @EventHandler
+    private void onAttackEntity(AttackEntityEvent event) {
+        if (!notifyAttackedLogout.get()) return;
+        if (mc.player == null) return;
+
+        Entity target = event.entity;
+        if (target == null) return;
+        if (!(target instanceof PlayerEntity)) return;
+        if (target.equals(mc.player)) return;
+
+        attackedPlayers.put(target.getUuid(), System.currentTimeMillis());
     }
 
     @EventHandler
@@ -147,6 +213,34 @@ public class LogoutSpots extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        long now = System.currentTimeMillis();
+
+        // Refresh attackedPlayers with current aura targets so their logout also counts
+        if (notifyAttackedLogout.get()) {
+            KillAura killAura = Modules.get().get(KillAura.class);
+            if (killAura.isActive()) {
+                Entity t = killAura.getTarget();
+                if (t instanceof PlayerEntity) attackedPlayers.put(t.getUuid(), now);
+            }
+
+            CrystalAura crystalAura = Modules.get().get(CrystalAura.class);
+            if (crystalAura.isActive()) {
+                for (LivingEntity t : crystalAura.getTargets()) {
+                    if (t instanceof PlayerEntity) attackedPlayers.put(t.getUuid(), now);
+                }
+            }
+
+            AnchorAura anchorAura = Modules.get().get(AnchorAura.class);
+            if (anchorAura.isActive()) {
+                PlayerEntity t = anchorAura.getTarget();
+                if (t != null) attackedPlayers.put(t.getUuid(), now);
+            }
+        }
+
+        // Purge stale attack entries
+        long timeoutMs = attackLogoutTimeout.get();
+        attackedPlayers.entrySet().removeIf(e -> now - e.getValue() > timeoutMs);
+
         if (mc.getNetworkHandler().getPlayerList().size() != lastPlayerList.size()) {
             for (PlayerListEntry entry : lastPlayerList) {
                 if (mc.getNetworkHandler().getPlayerList().stream().anyMatch(playerListEntry -> playerListEntry.getProfile().equals(entry.getProfile()))) continue;
@@ -154,6 +248,21 @@ public class LogoutSpots extends Module {
                 for (PlayerEntity player : lastPlayers) {
                     if (player.getUuid().equals(entry.getProfile().id())) {
                         add(new Entry(player));
+                    }
+                }
+
+                // Attack logout notification
+                if (notifyAttackedLogout.get()) {
+                    UUID id = entry.getProfile().id();
+                    Long lastAttack = attackedPlayers.get(id);
+
+                    if (lastAttack != null && now - lastAttack <= timeoutMs) {
+                        attackedPlayers.remove(id);
+
+                        SoundEvent sound = attackLogoutSound.get();
+                        if (sound != null) {
+                            MeteorClient.playSound(sound, attackLogoutVolume.get().floatValue());
+                        }
                     }
                 }
             }

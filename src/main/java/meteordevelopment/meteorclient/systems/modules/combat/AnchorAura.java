@@ -24,6 +24,7 @@ import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Items;
 import net.minecraft.state.property.Properties;
@@ -470,5 +471,9 @@ public class AnchorAura extends Module {
     @Override
     public String getInfoString() {
         return target != null ? EntityUtils.getName(target) : null;
+    }
+
+    public PlayerEntity getTarget() {
+        return target;
     }
 }
