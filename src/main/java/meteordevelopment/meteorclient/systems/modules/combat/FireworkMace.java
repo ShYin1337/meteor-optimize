@@ -45,67 +45,117 @@ public class FireworkMace extends Module {
 
     // -------- General --------
     private final Setting<Double> maxRaiseDistance = sgGeneral.add(new DoubleSetting.Builder()
-        .name("max-raise-distance").defaultValue(4.0).min(0).sliderMax(20).build());
+        .name("max-raise-distance")
+        .description("Horizontal distance threshold. Targets closer than this use close-climb-angle; farther targets use far-climb-angle.")
+        .defaultValue(8.0).min(0).sliderMax(20).build());
+
     private final Setting<ClimbAngle> closeClimbAngle = sgGeneral.add(new EnumSetting.Builder<ClimbAngle>()
-        .name("close-climb-angle").defaultValue(ClimbAngle.StraightUp).build());
+        .name("close-climb-angle")
+        .description("Climb angle used when the target is within max-raise-distance.")
+        .defaultValue(ClimbAngle.StraightUp).build());
+
     private final Setting<ClimbAngle> farClimbAngle = sgGeneral.add(new EnumSetting.Builder<ClimbAngle>()
-        .name("far-climb-angle").defaultValue(ClimbAngle.Diagonal).build());
+        .name("far-climb-angle")
+        .description("Climb angle used when the target is farther than max-raise-distance.")
+        .defaultValue(ClimbAngle.Diagonal).build());
+
     private final Setting<Double> heightThreshold = sgGeneral.add(new DoubleSetting.Builder()
-        .name("height-threshold").defaultValue(10.0).min(1).sliderMax(50).build());
+        .name("height-threshold")
+        .description("Vertical height above the target before stopping the climb and switching to chestplate.")
+        .defaultValue(12.0).min(1).sliderMax(50).build());
+
     private final Setting<Double> diveThreshold = sgGeneral.add(new DoubleSetting.Builder()
-        .name("dive-threshold").defaultValue(2.0).min(0.1).sliderMax(10).build());
+        .name("dive-threshold")
+        .description("Max distance from crosshair ray to the target hitbox to be considered 'aimed at target'.")
+        .defaultValue(6.0).min(0.1).sliderMax(10).build());
+
     private final Setting<Double> attackRange = sgGeneral.add(new DoubleSetting.Builder()
-        .name("attack-range").defaultValue(4.0).min(1).sliderMax(20).build());
+        .name("attack-range")
+        .description("3D distance to the target below which the module switches to chestplate and enables KillAura.")
+        .defaultValue(4.5).min(1).sliderMax(20).build());
+
     private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
-        .name("swap-back").defaultValue(true).build());
+        .name("swap-back")
+        .description("Return to the previous hotbar slot after equipping armor or using fireworks.")
+        .defaultValue(false).build());
+
     private final Setting<Boolean> disableOnAttack = sgGeneral.add(new BoolSetting.Builder()
-        .name("disable-on-attack").defaultValue(false).build());
+        .name("disable-on-attack")
+        .description("Automatically disable this module once the attack stage is reached.")
+        .defaultValue(false).build());
+
     private final Setting<Integer> minAttackTicks = sgGeneral.add(new IntSetting.Builder()
-        .name("min-attack-ticks").defaultValue(20).min(1).sliderMax(60).build());
+        .name("min-attack-ticks")
+        .description("Minimum ticks to stay in the attack stage before wind-burst lift detection is allowed.")
+        .defaultValue(30).min(1).sliderMax(60).build());
+
     private final Setting<Integer> maxAttackTicksWithoutWind = sgGeneral.add(new IntSetting.Builder()
-        .name("max-attack-ticks-without-wind").defaultValue(40).min(5).sliderMax(120).build());
+        .name("max-attack-ticks-without-wind")
+        .description("Additional ticks after min-attack-ticks before giving up if no wind-burst lift is detected.")
+        .defaultValue(30).min(1).sliderMax(60).build());
+
     private final Setting<Integer> windRisingTimeout = sgGeneral.add(new IntSetting.Builder()
-        .name("wind-rising-timeout").defaultValue(80).min(10).sliderMax(200).build());
+        .name("wind-rising-timeout")
+        .description("Max ticks to wait for wind-burst lift to end before forcing the next dive.")
+        .defaultValue(60).min(10).sliderMax(60).build());
+
     private final Setting<Double> windRiseMinMomentum = sgGeneral.add(new DoubleSetting.Builder()
         .name("wind-rise-min-momentum")
-        .description("上升动量(|vy|)低于此值时视为到达最高点附近，立即切鞘翅俯冲。")
-        .defaultValue(0.35).min(0.0).sliderMax(2.0).build());
+        .description("When |vy| drops below this during wind-burst lift, consider the apex reached and switch to elytra.")
+        .defaultValue(2.0).min(1.0).sliderMax(3.0).build());
 
     // -------- Targeting --------
     private final Setting<Set<EntityType<?>>> entities = sgTargeting.add(new EntityTypeListSetting.Builder()
-        .name("entities").onlyAttackable().defaultValue(EntityType.PLAYER).build());
-    private final Setting<Boolean> ignoreInvisible = sgTargeting.add(new BoolSetting.Builder()
-        .name("ignore-invisible").defaultValue(true).build());
-    private final Setting<Double> targetRange = sgTargeting.add(new DoubleSetting.Builder()
-        .name("target-range").defaultValue(40).min(1).sliderMax(100).build());
+        .name("entities")
+        .description("Entity types to target.")
+        .onlyAttackable().defaultValue(EntityType.PLAYER).build());
 
-    // ★ ★ ★ 瞄准平滑度（新增） ★ ★ ★
+    private final Setting<Boolean> ignoreInvisible = sgTargeting.add(new BoolSetting.Builder()
+        .name("ignore-invisible")
+        .description("Ignore invisible entities (e.g. players under invisibility potion).")
+        .defaultValue(true).build());
+
+    private final Setting<Double> targetRange = sgTargeting.add(new DoubleSetting.Builder()
+        .name("target-range")
+        .description("Max distance to search for targets.")
+        .defaultValue(64).min(16).sliderMax(128).build());
+
+    // -------- Aim --------
     private final Setting<Double> climbAimSmooth = sgAim.add(new DoubleSetting.Builder()
         .name("climb-aim-smooth")
-        .description("抬升阶段瞄准的平滑度（0.05 最平滑，1.0 立即到位）。")
-        .defaultValue(0.35).min(0.05).max(1.0).sliderRange(0.05, 1.0).build());
+        .description("Aim smoothing during the climb phase (0.1 = very smooth, 1.0 = instant).")
+        .defaultValue(0.3).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
 
     private final Setting<Double> diveAimSmooth = sgAim.add(new DoubleSetting.Builder()
         .name("dive-aim-smooth")
-        .description("俯冲阶段瞄准的平滑度（0.05 最平滑，1.0 立即到位）。")
-        .defaultValue(0.5).min(0.05).max(1.0).sliderRange(0.05, 1.0).build());
+        .description("Aim smoothing during the dive phase (0.1 = very smooth, 1.0 = instant).")
+        .defaultValue(0.6).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
 
     private final Setting<Double> transitionAimSmooth = sgAim.add(new DoubleSetting.Builder()
         .name("transition-aim-smooth")
-        .description("切甲刹停 / 风爆上升等过渡阶段的瞄准平滑度。")
-        .defaultValue(0.6).min(0.05).max(1.0).sliderRange(0.05, 1.0).build());
+        .description("Aim smoothing during transition phases (chest-swap stall / wind-burst lift).")
+        .defaultValue(0.3).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
 
     // -------- Timing --------
     private final Setting<Integer> actionHoldTicks = sgTiming.add(new IntSetting.Builder()
-        .name("action-hold-ticks").defaultValue(1).min(1).sliderMax(5).build());
+        .name("action-hold-ticks")
+        .description("Ticks to hold right-click for equipping armor / launching fireworks. Keep at 1.")
+        .defaultValue(1).min(1).sliderMax(2).build());
+
     private final Setting<Integer> minFireworkInterval = sgTiming.add(new IntSetting.Builder()
-        .name("min-firework-interval").defaultValue(5).min(1).sliderMax(20).build());
-    private final Setting<Integer> elytraConfirmTicks = sgTiming.add(new IntSetting.Builder()
-        .name("elytra-confirm-ticks").defaultValue(2).min(1).sliderMax(20).build());
+        .name("min-firework-interval")
+        .description("Minimum ticks between firework launches (debounce).")
+        .defaultValue(10).min(1).sliderMax(20).build());
+
     private final Setting<Integer> diveAimDelayTicks = sgTiming.add(new IntSetting.Builder()
-        .name("dive-aim-delay-ticks").defaultValue(3).min(0).sliderMax(20).build());
+        .name("dive-aim-delay-ticks")
+        .description("Ticks to wait after entering dive before starting to aim at the target.")
+        .defaultValue(1).min(1).sliderMax(20).build());
+
     private final Setting<Integer> chestStopTicks = sgTiming.add(new IntSetting.Builder()
-        .name("chest-stop-ticks").defaultValue(3).min(1).sliderMax(20).build());
+        .name("chest-stop-ticks")
+        .description("Ticks to hold the chestplate after reaching climb height (to cancel gliding) before switching back to elytra.")
+        .defaultValue(1).min(1).sliderMax(20).build());
 
     // ------------------------------------------------------------------
 
@@ -153,14 +203,12 @@ public class FireworkMace extends Module {
 
         target = findTarget();
         if (target == null) {
-            warning("没有目标，等待。");
             stage = Stage.Idle;
             return;
         }
 
         if (mc.player.isGliding()) {
             stage = Stage.Climbing;
-            info("已在滑翔 → 抬升。");
         } else {
             startGroundTakeoff();
         }
@@ -205,7 +253,6 @@ public class FireworkMace extends Module {
         gtJumpReleased = false;
         gtTick = 0;
         stage = Stage.GroundTakeoff;
-        info("地面起飞。");
     }
 
     // ------------------------------------------------------------------
@@ -283,7 +330,6 @@ public class FireworkMace extends Module {
             gtJumpReleased = false;
             gtTick = 0;
             stage = Stage.Climbing;
-            info("滑翔成功 → 抬升。");
             return;
         }
 
@@ -296,7 +342,6 @@ public class FireworkMace extends Module {
             }
             int slot = findElytraInHotbar();
             if (slot < 0) {
-                warning("既没穿鞘翅，快捷栏也没有 → Idle。");
                 stage = Stage.Idle;
                 gtJumped = false;
                 return;
@@ -341,7 +386,6 @@ public class FireworkMace extends Module {
         }
 
         if (gtTick > 100) {
-            warning("地面起飞超时 → Idle。");
             stage = Stage.Idle;
             gtJumped = false;
             gtJumpReleased = false;
@@ -349,8 +393,6 @@ public class FireworkMace extends Module {
         }
     }
 
-    // ------------------------------------------------------------------
-    // 步骤 3：抬升 —— 用 climb-aim-smooth 平滑瞄准向上
     // ------------------------------------------------------------------
 
     private void tickClimbing() {
@@ -371,14 +413,12 @@ public class FireworkMace extends Module {
         float targetYaw   = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float targetPitch = angle == ClimbAngle.StraightUp ? -90f : -45f;
 
-        // ★ 用 Aim.lookAt(Vec3d) 实现平滑瞄准
         aimAtDirection(targetYaw, targetPitch, climbAimSmooth.get().floatValue());
 
         double heightGain = mc.player.getY() - target.getY();
         if (heightGain > heightThreshold.get()) {
             chestTick = 0;
             stage = Stage.ClimbToChest;
-            info("到达高度 → 切胸甲刹停。");
             return;
         }
 
@@ -391,9 +431,6 @@ public class FireworkMace extends Module {
         }
     }
 
-    /**
-     * 把 (yaw, pitch) 方向转换成跟踪点，交给 Aim 做逐帧平滑插值。
-     */
     private void aimAtDirection(float yaw, float pitch, float smooth) {
         if (mc.player == null) return;
 
@@ -415,13 +452,11 @@ public class FireworkMace extends Module {
     private void tickClimbToChest() {
         if (target == null) return;
 
-        // ★ 过渡阶段用 transition-aim-smooth
         Aim.lookAt(target, transitionAimSmooth.get().floatValue());
 
         if (!isChestplateEquipped()) {
             int slot = findChestplateInHotbar();
             if (slot < 0) {
-                info("没胸甲 → 直接进入俯冲准备。");
                 dteTick = 0;
                 stage = Stage.DiveToElytra;
                 return;
@@ -434,7 +469,6 @@ public class FireworkMace extends Module {
         if (chestTick >= chestStopTicks.get()) {
             dteTick = 0;
             stage = Stage.DiveToElytra;
-            info("胸甲刹停 → 切回鞘翅。");
         }
     }
 
@@ -445,7 +479,6 @@ public class FireworkMace extends Module {
             dteTick = 0;
             diveTicks = 0;
             stage = Stage.Diving;
-            info("重新滑翔 → 俯冲。");
             return;
         }
 
@@ -465,7 +498,6 @@ public class FireworkMace extends Module {
             }
 
             if (dteTick > 60) {
-                warning("俯冲准备超时 → Idle。");
                 stage = Stage.Idle;
                 dteTick = 0;
             }
@@ -474,7 +506,6 @@ public class FireworkMace extends Module {
 
         int slot = findElytraInHotbar();
         if (slot < 0) {
-            warning("快捷栏没鞘翅 → Idle。");
             stage = Stage.Idle;
             dteTick = 0;
             return;
@@ -482,8 +513,6 @@ public class FireworkMace extends Module {
         switchAndUse(slot, null);
     }
 
-    // ------------------------------------------------------------------
-    // 步骤 6：俯冲 —— 用 dive-aim-smooth 平滑瞄准目标
     // ------------------------------------------------------------------
 
     private void tickDiving() {
@@ -509,7 +538,6 @@ public class FireworkMace extends Module {
 
         diveTicks++;
         if (diveTicks > diveAimDelayTicks.get()) {
-            // ★ 使用 dive-aim-smooth
             Aim.lookAt(target, diveAimSmooth.get().floatValue());
         }
 
@@ -526,14 +554,11 @@ public class FireworkMace extends Module {
             }
             int slot = findChestplateInHotbar();
             if (slot < 0) {
-                info("没胸甲 → 直接攻击。");
                 stage = Stage.Attacking;
                 return;
             }
-            info("接近目标 → 切胸甲 + KillAura。");
             switchAndUse(slot, () -> {
                 stage = Stage.Attacking;
-                info("胸甲装备完成 → 攻击。");
             });
             return;
         }
@@ -555,7 +580,6 @@ public class FireworkMace extends Module {
             target = null;
             disableKillAura();
             stage = Stage.Idle;
-            info("目标消失 → Idle。");
             return;
         }
 
@@ -563,8 +587,6 @@ public class FireworkMace extends Module {
         double vy = mc.player.getVelocity().y;
 
         if (vy > 0.05 && attackingTicks > 2) {
-            info("检测到上升（vy=" + String.format("%.2f", vy)
-                + ", atkTick=" + attackingTicks + "）→ WindRising。");
             disableKillAura();
             windRisingTick = 0;
             windRisingSwitched = false;
@@ -574,7 +596,6 @@ public class FireworkMace extends Module {
         }
 
         if (mc.player.isOnGround()) {
-            info("落地 → 本轮结束。");
             disableKillAura();
             target = null;
             Aim.stopLooking();
@@ -583,7 +604,6 @@ public class FireworkMace extends Module {
         }
 
         if (attackingTicks > minAttackTicks.get() + maxAttackTicksWithoutWind.get()) {
-            info("攻击后无上升 → 本轮结束。");
             disableKillAura();
             target = null;
             Aim.stopLooking();
@@ -595,14 +615,11 @@ public class FireworkMace extends Module {
     }
 
     // ------------------------------------------------------------------
-    // 风爆上升：保持胸甲 → 动量低于阈值 → 切鞘翅 → 滑翔 → 俯冲
-    // ------------------------------------------------------------------
 
     private void tickWindRising() {
         windRisingTick++;
 
         if (mc.player.isOnGround() && windRisingTick > 5) {
-            warning("风爆上升中落地 → Idle。");
             stage = Stage.Idle;
             return;
         }
@@ -610,18 +627,15 @@ public class FireworkMace extends Module {
         if (mc.player.isGliding()) {
             diveTicks = 0;
             stage = Stage.Diving;
-            info("已滑翔 → 俯冲。");
             return;
         }
 
         if (target != null) {
-            // ★ 用 transition-aim-smooth 保持过渡期瞄准
             Aim.lookAt(target, transitionAimSmooth.get().floatValue());
         }
 
         double vy = mc.player.getVelocity().y;
 
-        // ---------- 阶段一：保持胸甲等动量衰减 ----------
         if (!windRisingSwitched) {
             boolean lowMomentum = Math.abs(vy) < windRiseMinMomentum.get();
             boolean timeout = windRisingTick > windRisingTimeout.get();
@@ -638,25 +652,19 @@ public class FireworkMace extends Module {
 
             int slot = findElytraInHotbar();
             if (slot < 0) {
-                warning("快捷栏没鞘翅 → Idle。");
                 stage = Stage.Idle;
                 return;
             }
-            info("上升动量 < " + String.format("%.2f", windRiseMinMomentum.get())
-                + "（vy=" + String.format("%.2f", vy)
-                + ", tick=" + windRisingTick + "）→ 切鞘翅。");
             switchAndUse(slot, null);
             windRisingSwitched = true;
             windRisingElytraTick = 0;
             return;
         }
 
-        // ---------- 阶段二：已切鞘翅 → 按跳触发滑翔 ----------
         windRisingElytraTick++;
 
         if (!isElytraEquipped()) {
             if (windRisingElytraTick > 30) {
-                warning("装备鞘翅超时 → Idle。");
                 stage = Stage.Idle;
             }
             return;
@@ -677,7 +685,6 @@ public class FireworkMace extends Module {
         }
 
         if (windRisingElytraTick > 60) {
-            warning("风爆滑翔超时 → Idle。");
             stage = Stage.Idle;
         }
     }
@@ -822,7 +829,6 @@ public class FireworkMace extends Module {
         if (ka != null && !ka.isActive()) {
             ka.toggle();
             weEnabledKillAura = true;
-            info("已开启 KillAura。");
         }
     }
 
@@ -831,7 +837,6 @@ public class FireworkMace extends Module {
         KillAura ka = Modules.get().get(KillAura.class);
         if (ka != null && ka.isActive()) {
             ka.toggle();
-            info("已关闭 KillAura。");
         }
         weEnabledKillAura = false;
     }
