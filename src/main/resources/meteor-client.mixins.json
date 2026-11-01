@@ -177,6 +177,7 @@
     "SkyRenderingMixin",
     "SlimeBlockMixin",
     "SlotMixin",
+    "SmoothCameraMixin",
     "SoundSystemMixin",
     "SplashTextResourceSupplierMixin",
     "StatusEffectFogModifierMixin",

@@ -519,6 +519,7 @@ public class Modules extends System<Modules> {
         add(new Nametags());
         add(new NoRender());
         add(new PopChams());
+        add(new SmoothCamera());
         add(new StorageESP());
         add(new TimeChanger());
         add(new Tracers());

@@ -15,14 +15,14 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Pool;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.entity.projectile.*;
 import net.minecraft.entity.TntEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.entity.projectile.thrown.EnderPearlEntity;
 import net.minecraft.entity.projectile.thrown.ExperienceBottleEntity;
-import net.minecraft.entity.projectile.ArrowEntity;
 import net.minecraft.world.dimension.DimensionType;
 
 import java.util.*;
@@ -40,7 +40,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 好友颜色 ----
     private final Setting<SettingColor> friendColor = sgColors.add(new ColorSetting.Builder()
         .name("friend-color")
         .description("Color of trails for friends.")
@@ -55,7 +54,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 敌人颜色 ----
     private final Setting<SettingColor> enemyColor = sgColors.add(new ColorSetting.Builder()
         .name("enemy-color")
         .description("Color of trails for enemies.")
@@ -70,7 +68,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 分段数量 ----
     private final Setting<Integer> maxSections = sgGeneral.add(new IntSetting.Builder()
         .name("max-sections")
         .description("The maximum number of sections per entity.")
@@ -80,7 +77,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 分段长度 ----
     private final Setting<Double> sectionLength = sgGeneral.add(new DoubleSetting.Builder()
         .name("section-length")
         .description("The section length in blocks.")
@@ -90,7 +86,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 路径消失时间 ----
     private final Setting<Double> timeout = sgGeneral.add(new DoubleSetting.Builder()
         .name("timeout")
         .description("How many seconds before a trail section disappears. (0 = never)")
@@ -100,7 +95,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 独立开关：玩家 ----
     private final Setting<Boolean> showSelf = sgGeneral.add(new BoolSetting.Builder()
         .name("show-self")
         .description("Show your own trail.")
@@ -115,7 +109,6 @@ public class Breadcrumbs extends Module {
         .build()
     );
 
-    // ---- 独立开关：投射物 ----
     private final Setting<Boolean> showPearl = sgGeneral.add(new BoolSetting.Builder()
         .name("show-pearl")
         .description("Show ender pearl trails.")
@@ -163,8 +156,8 @@ public class Breadcrumbs extends Module {
 
     @Override
     public void onActivate() {
-        lastDimension = mc.world.getDimension();
         pathMap.clear();
+        lastDimension = (mc.world != null) ? mc.world.getDimension() : null;
     }
 
     @Override
@@ -175,9 +168,6 @@ public class Breadcrumbs extends Module {
         pathMap.clear();
     }
 
-    /**
-     * 获取实体的颜色（支持好友/敌人）
-     */
     private SettingColor getEntityColor(Entity entity) {
         if (entity instanceof PlayerEntity player) {
             if (enemyColorEnable.get() && Enemies.get().isEnemy(player)) {
@@ -190,7 +180,6 @@ public class Breadcrumbs extends Module {
         return color.get();
     }
 
-    // ---- 获取要追踪的实体列表 ----
     private List<Entity> getTargets() {
         List<Entity> result = new ArrayList<>();
         if (mc.world == null) return result;
@@ -198,68 +187,44 @@ public class Breadcrumbs extends Module {
         for (Entity entity : mc.world.getEntities()) {
             if (entity == null) continue;
 
-            // ---- 玩家 ----
             if (entity instanceof PlayerEntity) {
                 if (entity == mc.player) {
                     if (showSelf.get()) result.add(entity);
                 } else {
                     if (showOthers.get()) result.add(entity);
                 }
-                continue;
-            }
-
-            // ---- 投射物：末影珍珠 ----
-            if (entity instanceof EnderPearlEntity && showPearl.get()) {
+            } else if (entity instanceof EnderPearlEntity) {
+                if (showPearl.get()) result.add(entity);
+            } else if (entity instanceof ExperienceBottleEntity) {
+                if (showBottle.get()) result.add(entity);
+            } else if (entity instanceof ArrowEntity) {
+                if (showArrow.get()) result.add(entity);
+            } else if (showWindCharge.get() && entity.getType() == EntityType.WIND_CHARGE) {
                 result.add(entity);
-                continue;
-            }
-
-            // ---- 投射物：经验瓶 ----
-            if (entity instanceof ExperienceBottleEntity && showBottle.get()) {
-                result.add(entity);
-                continue;
-            }
-
-            // ---- 投射物：箭矢 ----
-            if (entity instanceof ArrowEntity && showArrow.get()) {
-                result.add(entity);
-                continue;
-            }
-
-            // ---- 投射物：风弹 (1.21+) ----
-            if (showWindCharge.get() && entity.getType() == EntityType.WIND_CHARGE) {
-                result.add(entity);
-                continue;
-            }
-
-            // ---- 引燃的TNT ----
-            if (entity instanceof TntEntity && showTnt.get()) {
-                result.add(entity);
-                continue;
+            } else if (entity instanceof TntEntity) {
+                if (showTnt.get()) result.add(entity);
             }
         }
         return result;
     }
 
-    // ---- 更新路径 ----
     private void updatePath(Entity entity, EntityPathData data) {
-        if (entity == null) return;
+        if (entity == null || mc.world == null) return;
 
         // 检查维度变化
-        if (lastDimension != mc.world.getDimension()) {
+        DimensionType currentDim = mc.world.getDimension();
+        if (lastDimension != currentDim) {
             sectionPool.freeAll(data.sections);
             data.sections.clear();
             data.section = null;
-            lastDimension = mc.world.getDimension();
+            lastDimension = currentDim;
         }
 
-        // 创建当前分段（如果不存在）
         if (data.section == null) {
             data.section = sectionPool.get();
             data.section.set1(entity);
         }
 
-        // 判断是否足够远以创建新分段
         if (isFarEnough(data.section.x1, data.section.y1, data.section.z1, entity)) {
             data.section.set2(entity);
 
@@ -276,7 +241,6 @@ public class Breadcrumbs extends Module {
         data.lastUpdateTime = System.currentTimeMillis();
     }
 
-    // ---- 检查超时并移除 ----
     private void expireOldSections(EntityPathData data) {
         if (timeout.get() <= 0) return;
 
@@ -298,7 +262,6 @@ public class Breadcrumbs extends Module {
         }
     }
 
-    // ---- 检查距离 ----
     private boolean isFarEnough(double x, double y, double z, Entity entity) {
         return Math.abs(entity.getX() - x) >= sectionLength.get() ||
             Math.abs(entity.getY() - y) >= sectionLength.get() ||
@@ -308,7 +271,11 @@ public class Breadcrumbs extends Module {
     // ---- 事件：Tick ----
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        if (!mc.getNetworkHandler().isLoaded()) return;
+        // FIX: networkHandler 在断线 / 退出世界 / 重连瞬间为 null
+        ClientPlayNetworkHandler handler = mc.getNetworkHandler();
+        if (handler == null) return;
+        if (!handler.isLoaded()) return;
+        if (mc.world == null || mc.player == null) return;
 
         List<Entity> targets = getTargets();
         Set<UUID> activeIds = new HashSet<>();
@@ -322,23 +289,20 @@ public class Breadcrumbs extends Module {
             expireOldSections(data);
         }
 
-        // 移除已不在目标列表的实体
         pathMap.keySet().removeIf(id -> !activeIds.contains(id));
     }
 
     // ---- 事件：渲染 ----
     @EventHandler
     private void onRender(Render3DEvent event) {
+        if (mc.world == null) return;
+
         for (Map.Entry<UUID, EntityPathData> entry : pathMap.entrySet()) {
             EntityPathData data = entry.getValue();
             if (data.sections.isEmpty()) continue;
 
-            // 获取实体颜色
-            Entity entity = mc.world.getEntityById(entry.getKey().hashCode()); // 通过UUID找实体
-            // 实际上我们需要遍历实体来匹配UUID，因为getEntityById可能不可靠
-            // 更好的方式是在pathMap中存储实体引用或实体类型
-            // 但由于路径数据只存储了UUID，我们直接通过查找实体获取颜色
             SettingColor trailColor = getEntityColorForUUID(entry.getKey());
+            if (trailColor == null) trailColor = color.get();
 
             int iLast = -1;
             for (Section section : data.sections) {
@@ -360,19 +324,17 @@ public class Breadcrumbs extends Module {
     }
 
     private SettingColor getEntityColorForUUID(UUID uuid) {
-        // 在world中查找实体
-        if (mc.world != null) {
-            for (Entity entity : mc.world.getEntities()) {
-                if (entity.getUuid().equals(uuid)) {
-                    return getEntityColor(entity);
-                }
+        if (mc.world == null) return color.get();
+        for (Entity entity : mc.world.getEntities()) {
+            if (entity.getUuid().equals(uuid)) {
+                return getEntityColor(entity);
             }
         }
         return color.get();
     }
 
     // ---- 内部类：分段 ----
-    private class Section {
+    private static class Section {
         public float x1, y1, z1;
         public float x2, y2, z2;
         public long createdAt;
@@ -398,7 +360,6 @@ public class Breadcrumbs extends Module {
         public long lastUpdateTime = System.currentTimeMillis();
     }
 
-    // ---- 信息字符串 ----
     @Override
     public String getInfoString() {
         int total = 0;

@@ -16,6 +16,7 @@ import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.component.type.AttributeModifierSlot;
+import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EquipmentSlot;
@@ -26,6 +27,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.MaceItem;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.tag.EntityTypeTags;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.util.hit.HitResult;
@@ -35,6 +37,9 @@ import net.minecraft.util.math.Vec3d;
 import java.util.concurrent.TimeUnit;
 
 public class AttributeSwap extends Module {
+    private static final double SPEAR_MIN_DIST = 3.0;
+    private static final double SPEAR_MAX_DIST = 4.5;
+
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgSwappingOptions = settings.createGroup("Swapping Options");
     private final SettingGroup sgSwordEnchants = settings.createGroup("Sword Enchants");
@@ -44,234 +49,147 @@ public class AttributeSwap extends Module {
     private final SettingGroup sgWeapon = settings.createGroup("Weapon Options");
 
     private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
-        .name("mode")
-        .description("The mode to use.")
-        .defaultValue(Mode.Simple)
-        .build()
+        .name("mode").description("The mode to use.").defaultValue(Mode.Simple).build()
     );
 
     private final Setting<Integer> targetSlot = sgGeneral.add(new IntSetting.Builder()
-        .name("target-slot")
-        .description("Hotbar slot to swap to (1-9).")
-        .defaultValue(1)
-        .range(1, 9)
-        .visible(() -> mode.get() == Mode.Simple)
-        .build()
+        .name("target-slot").description("Hotbar slot to swap to (1-9).")
+        .defaultValue(1).range(1, 9).visible(() -> mode.get() == Mode.Simple).build()
     );
 
     private final Setting<Boolean> swapOnMiss = sgGeneral.add(new BoolSetting.Builder()
-        .name("swap-on-miss")
-        .description("Whether to swap on a missed attack. Useful for quickly lunging with spears.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Simple)
-        .build()
+        .name("swap-on-miss").description("Whether to swap on a missed attack. Useful for quickly lunging with spears.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Simple).build()
     );
 
     private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
-        .name("swap-back")
-        .description("Swap back to the original slot after a delay.")
-        .defaultValue(true)
-        .build()
+        .name("swap-back").description("Swap back to the original slot after a delay.")
+        .defaultValue(true).build()
     );
 
     private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
-        .name("swap-back-delay")
-        .description("Swap back delay (tick).")
-        .defaultValue(1)
-        .range(1, 20)
-        .visible(swapBack::get)
-        .build()
+        .name("swap-back-delay").description("Swap back delay (tick).")
+        .defaultValue(1).range(1, 20).visible(swapBack::get).build()
     );
 
     private final Setting<Boolean> smartShieldBreak = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("shield-breaker")
-        .description("Automatically swaps to an axe if the target is blocking.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("shield-breaker").description("Automatically swaps to an axe if the target is blocking.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> smartDurability = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("durability-saver")
-        .description("Swaps to a non-damageable item to save durability on the main weapon.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("durability-saver").description("Swaps to a non-damageable item to save durability on the main weapon.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> swordSwapping = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("sword-swapping")
-        .description("Enables smart swapping for sword enchantments.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("sword-swapping").description("Enables smart swapping for sword enchantments.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> maceSwapping = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("mace-swapping")
-        .description("Enables smart swapping for mace enchantments.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("mace-swapping").description("Enables smart swapping for mace enchantments.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> spearSwapping = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("spear-swapping")
-        .description("Enables smart swapping for spear enchantments.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("spear-swapping").description("Enables smart swapping for spear enchantments.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> otherSwapping = sgSwappingOptions.add(new BoolSetting.Builder()
-        .name("other-swapping")
-        .description("Enables smart swapping for other enchantments like Impaling.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart)
-        .build()
+        .name("other-swapping").description("Enables smart swapping for other enchantments like Impaling.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart).build()
     );
 
     private final Setting<Boolean> enchantFireAspect = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("fire-aspect")
-        .description("Swaps to an item with Fire Aspect to set the target on fire, if target isn't already on fire")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("fire-aspect").description("Swaps to an item with Fire Aspect to set the target on fire, if target isn't already on fire")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantLooting = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("looting")
-        .description("Swaps to an item with Looting for better drops or more experience. Only prefers for mobs (but fire aspect is priority)")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("looting").description("Swaps to an item with Looting for better drops or more experience. Only prefers for mobs (but fire aspect is priority)")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantSharpness = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("sharpness")
-        .description("Swaps to an item with Sharpness for increased damage against all entities.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("sharpness").description("Swaps to an item with Sharpness for increased damage against all entities.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantSmite = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("smite")
-        .description("Swaps to an item with Smite for increased damage against undead mobs.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("smite").description("Swaps to an item with Smite for increased damage against undead mobs.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantBaneOfArthropods = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("bane-of-arthropods")
-        .description("Swaps to an item with Bane of Arthropods for increased damage against arthropods.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("bane-of-arthropods").description("Swaps to an item with Bane of Arthropods for increased damage against arthropods.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantSweepingEdge = sgSwordEnchants.add(new BoolSetting.Builder()
-        .name("sweeping-edge")
-        .description("Swaps to an item with Sweeping Edge for increased sweeping attack damage.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart && swordSwapping.get())
-        .build()
+        .name("sweeping-edge").description("Swaps to an item with Sweeping Edge for increased sweeping attack damage.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && swordSwapping.get()).build()
     );
 
     private final Setting<Boolean> regularMace = sgMaceEnchants.add(new BoolSetting.Builder()
-        .name("regular-mace")
-        .description("Swaps to a regular Mace when falling if no better option is available.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && maceSwapping.get())
-        .build()
+        .name("regular-mace").description("Swaps to a regular Mace when falling if no better option is available.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantDensity = sgMaceEnchants.add(new BoolSetting.Builder()
-        .name("density")
-        .description("Swaps to a Mace with Density to deal increased damage when falling.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && maceSwapping.get())
-        .build()
+        .name("density").description("Swaps to a Mace with Density to deal increased damage when falling.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantBreach = sgMaceEnchants.add(new BoolSetting.Builder()
-        .name("breach")
-        .description("Swaps to a Mace with Breach to reduce the target's armor effectiveness.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && maceSwapping.get())
-        .build()
+        .name("breach").description("Swaps to a Mace with Breach to reduce the target's armor effectiveness.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantWindBurst = sgMaceEnchants.add(new BoolSetting.Builder()
-        .name("wind-burst")
-        .description("Swaps to a Mace with Wind Burst to launch up when hitting while falling.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && maceSwapping.get())
-        .build()
+        .name("wind-burst").description("Swaps to a Mace with Wind Burst to launch up when hitting while falling.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantImpaling = sgOtherEnchants.add(new BoolSetting.Builder()
-        .name("impaling")
-        .description("Swaps to an item with Impaling for increased damage against aquatic mobs.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && otherSwapping.get())
-        .build()
+        .name("impaling").description("Swaps to an item with Impaling for increased damage against aquatic mobs.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && otherSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantLunge = sgSpearEnchants.add(new BoolSetting.Builder()
-        .name("lunge")
-        .description("Swaps to a spear with Lunge for traveling.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && spearSwapping.get())
-        .build()
+        .name("lunge").description("Swaps to a spear with Lunge for traveling.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && spearSwapping.get()).build()
     );
 
     private final Setting<Boolean> spearHitbox = sgSpearEnchants.add(new BoolSetting.Builder()
-        .name("hitbox")
-        .description("Swaps to a spear for extended reach when target is far.")
-        .defaultValue(true)
-        .visible(() -> mode.get() == Mode.Smart && spearSwapping.get())
-        .build()
+        .name("hitbox").description("Swaps to a spear for extended reach when target is far.")
+        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && spearSwapping.get()).build()
     );
 
     private final Setting<Boolean> excludeLungeFromHitbox = sgSpearEnchants.add(new BoolSetting.Builder()
-        .name("exclude-lunge-from-hitbox")
-        .description("Don't use lunge-enchanted spears for hitbox extension.")
-        .defaultValue(false)
-        .visible(() -> mode.get() == Mode.Smart && spearSwapping.get() && spearHitbox.get())
-        .build()
+        .name("exclude-lunge-from-hitbox").description("Don't use lunge-enchanted spears for hitbox extension.")
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && spearSwapping.get() && spearHitbox.get()).build()
     );
 
     private final Setting<Boolean> onlyOnWeapon = sgWeapon.add(new BoolSetting.Builder()
-        .name("only-on-weapon")
-        .description("Only swaps when holding a selected weapon in hand.")
-        .defaultValue(true)
-        .build()
+        .name("only-on-weapon").description("Only swaps when holding a selected weapon in hand.")
+        .defaultValue(true).build()
     );
 
     private final Setting<Boolean> sword = sgWeapon.add(new BoolSetting.Builder()
-        .name("sword")
-        .description("Works while holding a sword.")
-        .defaultValue(true)
-        .visible(onlyOnWeapon::get)
-        .build()
+        .name("sword").description("Works while holding a sword.")
+        .defaultValue(true).visible(onlyOnWeapon::get).build()
     );
 
     private final Setting<Boolean> axe = sgWeapon.add(new BoolSetting.Builder()
-        .name("axe")
-        .description("Works while holding an axe.")
-        .defaultValue(true)
-        .visible(onlyOnWeapon::get)
-        .build()
+        .name("axe").description("Works while holding an axe.")
+        .defaultValue(true).visible(onlyOnWeapon::get).build()
     );
 
     private final Setting<Boolean> spear = sgWeapon.add(new BoolSetting.Builder()
-        .name("spear")
-        .description("Works while holding a spear.")
-        .defaultValue(true)
-        .visible(onlyOnWeapon::get)
-        .build()
+        .name("spear").description("Works while holding a spear.")
+        .defaultValue(true).visible(onlyOnWeapon::get).build()
     );
 
     private boolean awaitingBack;
@@ -287,203 +205,210 @@ public class AttributeSwap extends Module {
         shieldBreakerUsed = false;
     }
 
+    // ================================================================
+    //  Events
+    // ================================================================
+
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        // 重置特殊破盾状态（当 fallDistance 不再满足猛击条件时）
-        if (mc.player.fallDistance <= 1.5) {
+        if (mc.player != null && mc.player.fallDistance <= 1.5) {
             shieldBreakerUsed = false;
         }
     }
 
-    /**
-     * 尝试执行破盾或特殊破盾锤切换。
-     * @param target 攻击目标
-     * @return true 表示已执行切换，调用方应直接返回
-     */
-    private boolean tryShieldBreakAndMace(Entity target) {
-        if (target == null) return false;
-
-        // ---- 特殊破盾锤逻辑：重锤猛击高度且对方举盾 ----
-        if (mode.get() == Mode.Smart && maceSwapping.get()
-            && target instanceof LivingEntity living
-            && living.isBlocking()
-            && mc.player.fallDistance > 1.5) {
-            if (!shieldBreakerUsed) {
-                int axeSlot = InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
-                if (axeSlot != -1) {
-                    doSwap(axeSlot);
-                    shieldBreakerUsed = true;
-                    return true;
-                }
-            } else {
-                int maceSlot = getBestMaceSlot(target);
-                if (maceSlot != -1) {
-                    doSwap(maceSlot);
-                    return true;
-                }
-            }
-        }
-
-        // ---- 普通破盾逻辑 ----
-        if (mode.get() == Mode.Smart && smartShieldBreak.get()
-            && target instanceof LivingEntity living
-            && living.isBlocking()) {
-            if (!(mc.player.getMainHandStack().getItem() instanceof AxeItem)) {
-                int axeSlot = InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
-                if (axeSlot != -1) {
-                    doSwap(axeSlot);
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     @EventHandler
     private void onAttack(DoAttackEvent event) {
+        if (mc.player == null || mc.crosshairTarget == null) return;
         if (mc.crosshairTarget.getType() == HitResult.Type.BLOCK) return;
 
-        Entity target = mc.targetedEntity;
-
-        // 破盾/特殊破盾锤优先
-        if (tryShieldBreakAndMace(target)) return;
-
-        // ---- 长矛逻辑：仅在准星未指向实体且未指向方块时触发 ----
-        if (mode.get() == Mode.Smart && spearSwapping.get()) {
-            boolean aimingAtEntity = mc.targetedEntity != null;
-            boolean aimingAtBlock = mc.crosshairTarget != null && mc.crosshairTarget.getType() == HitResult.Type.BLOCK;
-
-            if (spearHitbox.get() && !aimingAtEntity && !aimingAtBlock) {
-                Entity spearTarget = getTargetEntity();
-                if (spearTarget != null) {
-                    double dist = mc.player.distanceTo(spearTarget);
-                    if (dist > 3.0 && dist <= 4.5) {
-                        int spearSlot = getSmartSpearSlot(false);
-                        if (spearSlot != -1) {
-                            doSwap(spearSlot);
-                            return;
-                        }
-                    }
-                }
-            }
-
-            if (enchantLunge.get() && !aimingAtEntity && !aimingAtBlock && !mc.player.isGliding()) {
-                int lungeSlot = getSmartSpearSlot(true);
-                if (lungeSlot != -1) {
-                    doSwap(lungeSlot);
-                    return;
-                }
-            }
-        }
-
-        // ---- 重锤猛击优先处理（不受 onlyOnWeapon 限制） ----
-        if (mode.get() == Mode.Smart && maceSwapping.get()) {
-            if (target != null && mc.player.fallDistance > 1.5) {
-                int maceSlot = getBestMaceSlot(target);
-                if (maceSlot != -1) {
-                    doSwap(maceSlot);
-                    return;
-                }
-            }
-        }
-
-        // 检查 onlyOnWeapon（非长矛/猛击切换必须满足武器条件）
-        if (!canSwapByWeapon()) return;
-
-        if (mode.get() == Mode.Smart) {
-            if (target == null) return;
-            int smartSlot = getSmartSlot(target);
-            if (smartSlot != -1) {
-                doSwap(smartSlot);
-            }
-            return;
-        }
-
-        if (swapOnMiss.get()) {
-            doSwap(targetSlot.get() - 1);
-        }
+        int slot = findBestSwapSlot(mc.targetedEntity, false);
+        if (slot >= 0) doSwap(slot);
     }
 
     @EventHandler
     private void onAttackEntity(AttackEntityEvent event) {
-        Entity target = event.entity;
+        if (mc.player == null) return;
 
-        // 破盾/特殊破盾锤优先（KillAura 攻击时也生效）
-        if (tryShieldBreakAndMace(target)) return;
-
-        // 然后才检查 onlyOnWeapon 等条件
-        if (!canSwapByWeapon() || (mode.get() == Mode.Simple && swapOnMiss.get())) return;
-        performSwap(target);
+        int slot = findBestSwapSlot(event.entity, true);
+        if (slot >= 0) doSwap(slot);
     }
 
-    private void performSwap(Entity target) {
-        if (awaitingBack) return;
+    // ================================================================
+    //  Unified swap decision chain
+    // ================================================================
+
+    /**
+     * Determines the best hotbar slot to swap to for the given attack.
+     *
+     * @param target         the entity being attacked, or null when swinging at nothing
+     * @param killAuraContext true if the call originates from a KillAura attack (changes Simple-mode behavior)
+     * @return hotbar slot index (0-8), or -1 if no swap should happen
+     */
+    private int findBestSwapSlot(Entity target, boolean killAuraContext) {
+        if (mc.player == null) return -1;
+
+        int slot;
+
+        // 1. Shield break (axe, then mace if falling)
+        slot = findShieldBreakSlot(target);
+        if (slot >= 0) return slot;
+
+        // 2. Mace smash (falling + mace)
+        slot = findMaceSmashSlot(target);
+        if (slot >= 0) return slot;
+
+        // 3. Spear hitbox extension (far target)
+        slot = findSpearHitboxSlot(target);
+        if (slot >= 0) return slot;
+
+        // 4. Lunge (manual swing at nothing, used for movement)
+        if (!killAuraContext && target == null) {
+            slot = findLungeSlot();
+            if (slot >= 0) return slot;
+        }
+
+        // 5. Normal weapon gating + swap
+        if (cannotSwapByWeapon()) return -1;
 
         if (mode.get() == Mode.Simple) {
-            doSwap(targetSlot.get() - 1);
-        } else {
-            doSwap(getSmartSlot(target));
+            if (killAuraContext) return -1;      // KillAura attack = already a hit, no need for swap-on-miss
+            return swapOnMiss.get() ? targetSlot.get() - 1 : -1;
         }
+
+        return target != null ? getSmartSlot(target) : -1;
     }
 
-    private void doSwap(int slotIndex) {
-        if (awaitingBack) return;
-        if (slotIndex < 0 || slotIndex > 8) return;
-        int startSlot = mc.player.getInventory().getSelectedSlot();
+    // ================================================================
+    //  Strategy: shield break
+    // ================================================================
 
+    private int findShieldBreakSlot(Entity target) {
+        if (target == null || mode.get() != Mode.Smart) return -1;
+        if (!(target instanceof LivingEntity living) || !living.isBlocking()) return -1;
+        if (mc.player == null) return -1;
+
+        // Special: falling smash against a blocking target
+        if (maceSwapping.get() && mc.player.fallDistance > 1.5) {
+            if (!shieldBreakerUsed) {
+                int axeSlot = InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
+                if (axeSlot != -1) {
+                    shieldBreakerUsed = true;
+                    return axeSlot;
+                }
+            } else {
+                int maceSlot = getBestMaceSlot(target);
+                if (maceSlot != -1) return maceSlot;
+            }
+            // Fall through to normal shield break
+        }
+
+        // Normal: swap to an axe if not already holding one
+        if (smartShieldBreak.get() && !(mc.player.getMainHandStack().getItem() instanceof AxeItem)) {
+            return InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
+        }
+
+        return -1;
+    }
+
+    // ================================================================
+    //  Strategy: mace smash
+    // ================================================================
+
+    private int findMaceSmashSlot(Entity target) {
+        if (target == null || mc.player == null) return -1;
+        if (mode.get() != Mode.Smart || !maceSwapping.get()) return -1;
+        if (mc.player.fallDistance <= 1.5) return -1;
+        return getBestMaceSlot(target);
+    }
+
+    // ================================================================
+    //  Strategy: spear hitbox extension
+    // ================================================================
+
+    private int findSpearHitboxSlot(Entity target) {
+        if (target == null || mc.player == null) return -1;
+        if (mode.get() != Mode.Smart || !spearSwapping.get() || !spearHitbox.get()) return -1;
+
+        double dist = mc.player.distanceTo(target);
+        if (dist <= SPEAR_MIN_DIST || dist > SPEAR_MAX_DIST) return -1;
+
+        return getSmartSpearSlot(false);
+    }
+
+    // ================================================================
+    //  Strategy: lunge
+    // ================================================================
+
+    private int findLungeSlot() {
+        if (mc.player == null) return -1;
+        if (mode.get() != Mode.Smart || !spearSwapping.get() || !enchantLunge.get()) return -1;
+        if (mc.player.isGliding()) return -1;
+        return getSmartSpearSlot(true);
+    }
+
+    // ================================================================
+    //  Swap execution
+    // ================================================================
+
+    private void doSwap(int slotIndex) {
+        if (awaitingBack || slotIndex < 0 || slotIndex > 8 || mc.player == null) return;
+
+        int startSlot = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(slotIndex, swapBack.get())) return;
 
         if (swapBack.get()) {
             new Thread(() -> {
                 Uninterruptibles.sleepUninterruptibly(swapBackDelay.get() * 50L, TimeUnit.MILLISECONDS);
-                mc.player.getInventory().setSelectedSlot(startSlot);
+                if (mc.player != null) {
+                    mc.player.getInventory().setSelectedSlot(startSlot);
+                }
             }).start();
         }
     }
 
-    private boolean canSwapByWeapon() {
-        if (!onlyOnWeapon.get()) return true;
-        return InvUtils.testInMainHand(item ->
+    /**
+     * Returns whether swapping is blocked by the weapon restriction.
+     * Named negatively so call sites read naturally with {@code if (cannotSwapByWeapon()) return;}.
+     */
+    private boolean cannotSwapByWeapon() {
+        if (!onlyOnWeapon.get()) return false;
+        return !InvUtils.testInMainHand(item ->
             (sword.get() && item.isIn(ItemTags.SWORDS)) ||
                 (axe.get() && item.isIn(ItemTags.AXES)) ||
                 (spear.get() && item.isIn(ItemTags.SPEARS))
         );
     }
 
-    // ★★★★★ 获取最佳重锤槽位（仅用于猛击） ★★★★★
+    // ================================================================
+    //  Slot scoring
+    // ================================================================
+
     private int getBestMaceSlot(Entity target) {
-        int bestSlot = -1;
-        double bestScore = -Double.MAX_VALUE;
+        if (mc.player == null) return -1;
 
         boolean isLiving = target instanceof LivingEntity;
         double armor = isLiving ? ((LivingEntity) target).getAttributeValue(EntityAttributes.ARMOR) : 0;
+
+        int bestSlot = -1;
+        double bestScore = -Double.MAX_VALUE;
 
         for (int i = 0; i < 9; i++) {
             ItemStack stack = mc.player.getInventory().getStack(i);
             if (!(stack.getItem() instanceof MaceItem)) continue;
 
             double score = 0;
-            if (regularMace.get()) {
-                score += 40;
-            }
+            if (regularMace.get()) score += 40;
             if (enchantDensity.get()) {
                 int density = Utils.getEnchantmentLevel(stack, Enchantments.DENSITY);
-                if (density > 0) {
-                    score += 50 + density * mc.player.fallDistance * 2;
-                }
+                if (density > 0) score += 50 + density * mc.player.fallDistance * 2;
             }
             if (enchantBreach.get() && isLiving && armor > 0) {
                 int breach = Utils.getEnchantmentLevel(stack, Enchantments.BREACH);
-                if (breach > 0) {
-                    score += breach * armor * 0.3;
-                }
+                if (breach > 0) score += breach * armor * 0.3;
             }
             if (enchantWindBurst.get()) {
-                int windBurst = Utils.getEnchantmentLevel(stack, Enchantments.WIND_BURST);
-                if (windBurst > 0) {
-                    score += windBurst * 20;
-                }
+                int wb = Utils.getEnchantmentLevel(stack, Enchantments.WIND_BURST);
+                if (wb > 0) score += wb * 20;
             }
 
             if (score > bestScore) {
@@ -494,11 +419,13 @@ public class AttributeSwap extends Module {
 
         return bestSlot;
     }
-    // ★★★★★ 结束 ★★★★★
 
     private int getSmartSlot(Entity target) {
+        if (mc.player == null) return -1;
+
         ItemStack currentStack = mc.player.getMainHandStack();
 
+        // Immediate shield-break override
         if (target != null && smartShieldBreak.get() && target instanceof LivingEntity living && living.isBlocking()) {
             if (currentStack.getItem() instanceof AxeItem) return -1;
             int axeSlot = InvUtils.findInHotbar(item -> item.getItem() instanceof AxeItem).slot();
@@ -538,6 +465,8 @@ public class AttributeSwap extends Module {
     }
 
     private int getSmartSpearSlot(boolean requireLunge) {
+        if (mc.player == null) return -1;
+
         for (int i = 0; i < 9; i++) {
             if (i == mc.player.getInventory().getSelectedSlot()) continue;
             ItemStack stack = mc.player.getInventory().getStack(i);
@@ -553,52 +482,24 @@ public class AttributeSwap extends Module {
         return -1;
     }
 
-    private Entity getTargetEntity() {
-        double maxDistance = 7;
-        Vec3d start = mc.player.getCameraPosVec(1.0f);
-        Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = start.add(look.multiply(maxDistance));
-
-        Box box = mc.player.getBoundingBox().stretch(look.multiply(maxDistance)).expand(1.0);
-
-        Entity target = null;
-        double closestDistance = maxDistance * maxDistance;
-
-        for (Entity entity : mc.world.getOtherEntities(mc.player, box, e -> !e.isSpectator() && e.canHit())) {
-            Box expandedBox = entity.getBoundingBox().expand(0.150);
-            if (expandedBox.raycast(start, end).isPresent()) {
-                double distSq = start.squaredDistanceTo(entity.getX(), entity.getY(), entity.getZ());
-                if (distSq < closestDistance) {
-                    closestDistance = distSq;
-                    target = entity;
-                }
-            }
-        }
-
-        return target;
-    }
+    // ================================================================
+    //  Scoring
+    // ================================================================
 
     private double getItemScore(ItemStack stack, boolean isFalling, boolean durability, boolean isLiving, boolean isPlayer, boolean isOnFire, boolean hasFireResistance, boolean isUndead, boolean isArthropod, boolean isAquatic, double armor, float health) {
         double score = 0;
 
-        if (durability) {
-            score += getDurabilityScore(stack);
-        }
-
+        if (durability) score += getDurabilityScore(stack);
         if (stack.isEmpty()) return score;
 
         score += getCombatScore(stack, isFalling, isLiving, isPlayer, isOnFire, hasFireResistance, isUndead, isArthropod, isAquatic, armor, health);
-
         return score;
     }
 
     private double getDurabilityScore(ItemStack stack) {
         if (!stack.isDamageable()) return 4;
-
         int unbreaking = Utils.getEnchantmentLevel(stack, Enchantments.UNBREAKING);
-        if (unbreaking > 0) return unbreaking * 0.05;
-
-        return 0;
+        return unbreaking > 0 ? unbreaking * 0.05 : 0;
     }
 
     private double getCombatScore(ItemStack stack, boolean isFalling, boolean isLiving, boolean isPlayer, boolean isOnFire, boolean hasFireResistance, boolean isUndead, boolean isArthropod, boolean isAquatic, double armor, float health) {
@@ -610,122 +511,87 @@ public class AttributeSwap extends Module {
             score += getSharpnessScore(stack, isOnFire);
             score += getSmiteScore(stack, isUndead, isOnFire);
             score += getBaneOfArthropodsScore(stack, isArthropod, isOnFire);
-            score += getSweepingEdgeScore(stack);
+            score += linearEnchant(stack, Enchantments.SWEEPING_EDGE, enchantSweepingEdge.get(), true, 3);
         }
         if (maceSwapping.get()) {
             score += getBreachScore(stack, isLiving, armor);
             score += getDensityScore(stack, isFalling);
-            score += getWindBurstScore(stack, isFalling);
+            score += linearEnchant(stack, Enchantments.WIND_BURST, enchantWindBurst.get(), isFalling, 20);
             score += getMaceScore(stack, isFalling);
         }
         if (otherSwapping.get()) {
-            score += getImpalingScore(stack, isAquatic);
+            score += linearEnchant(stack, Enchantments.IMPALING, enchantImpaling.get(), isAquatic, 5);
         }
 
         return score;
     }
 
+    /**
+     * Generic linear enchantment score: level * perLevel, gated by settings and a condition.
+     */
+    private double linearEnchant(ItemStack stack, RegistryKey<Enchantment> enchant, boolean enabled, boolean condition, double perLevel) {
+        if (!enabled || !condition) return 0;
+        int level = Utils.getEnchantmentLevel(stack, enchant);
+        return level > 0 ? level * perLevel : 0;
+    }
+
     private double getFireAspectScore(ItemStack stack, boolean isOnFire, boolean hasFireResistance) {
         if (!enchantFireAspect.get() || isOnFire || hasFireResistance) return 0;
-        int level = Utils.getEnchantmentLevel(stack, Enchantments.FIRE_ASPECT);
-        return (level > 0) ? 30 : 0;
+        return Utils.getEnchantmentLevel(stack, Enchantments.FIRE_ASPECT) > 0 ? 30 : 0;
     }
 
     private double getLootingScore(ItemStack stack, boolean isPlayer, boolean isLiving, boolean isOnFire, float health) {
         if (!enchantLooting.get() || isPlayer) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.LOOTING);
-        if (level > 0) {
-            boolean execute = (isLiving && health < 20) || isOnFire;
-            return level * (execute ? 10 : 5);
-        }
-        return 0;
+        if (level <= 0) return 0;
+        boolean execute = (isLiving && health < 20) || isOnFire;
+        return level * (execute ? 10 : 5);
     }
 
     private double getSharpnessScore(ItemStack stack, boolean isOnFire) {
         if (!enchantSharpness.get()) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.SHARPNESS);
-        if (level > 0) {
-            double baseScore = (1 + 0.5 * (level - 1)) * 3;
-            return isOnFire ? baseScore * 1.5 : baseScore;
-        }
-        return 0;
+        if (level <= 0) return 0;
+        double base = (1 + 0.5 * (level - 1)) * 3;
+        return isOnFire ? base * 1.5 : base;
     }
 
     private double getSmiteScore(ItemStack stack, boolean isUndead, boolean isOnFire) {
         if (!enchantSmite.get() || !isUndead) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.SMITE);
-        if (level > 0) {
-            double baseScore = level * 5;
-            return isOnFire ? baseScore * 1.5 : baseScore;
-        }
-        return 0;
+        if (level <= 0) return 0;
+        return isOnFire ? level * 5 * 1.5 : level * 5;
     }
 
     private double getBaneOfArthropodsScore(ItemStack stack, boolean isArthropod, boolean isOnFire) {
         if (!enchantBaneOfArthropods.get() || !isArthropod) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.BANE_OF_ARTHROPODS);
-        if (level > 0) {
-            double baseScore = level * 5;
-            return isOnFire ? baseScore * 1.5 : baseScore;
-        }
-        return 0;
-    }
-
-    private double getSweepingEdgeScore(ItemStack stack) {
-        if (!enchantSweepingEdge.get()) return 0;
-        int level = Utils.getEnchantmentLevel(stack, Enchantments.SWEEPING_EDGE);
-        if (level > 0) {
-            return level * 3;
-        }
-        return 0;
-    }
-
-    private double getImpalingScore(ItemStack stack, boolean isAquatic) {
-        if (!enchantImpaling.get() || !isAquatic) return 0;
-
-        int level = Utils.getEnchantmentLevel(stack, Enchantments.IMPALING);
-        if (level > 0) {
-            return level * 5;
-        }
-        return 0;
+        if (level <= 0) return 0;
+        return isOnFire ? level * 5 * 1.5 : level * 5;
     }
 
     private double getBreachScore(ItemStack stack, boolean isLiving, double armor) {
         if (!enchantBreach.get() || !isLiving || armor <= 0) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.BREACH);
-        if (level > 0) {
-            return level * armor * 0.3;
-        }
-        return 0;
+        return level > 0 ? level * armor * 0.3 : 0;
     }
 
     private double getDensityScore(ItemStack stack, boolean isFalling) {
-        if (!enchantDensity.get() || !isFalling) return 0;
+        if (!enchantDensity.get() || !isFalling || mc.player == null) return 0;
         int level = Utils.getEnchantmentLevel(stack, Enchantments.DENSITY);
-        if (level > 0) return 50 + (level * mc.player.fallDistance * 2);
-        return 0;
-    }
-
-    private double getWindBurstScore(ItemStack stack, boolean isFalling) {
-        if (!enchantWindBurst.get() || !isFalling) return 0;
-        int level = Utils.getEnchantmentLevel(stack, Enchantments.WIND_BURST);
-        if (level > 0) return level * 20;
-        return 0;
+        return level > 0 ? 50 + (level * mc.player.fallDistance * 2) : 0;
     }
 
     private double getMaceScore(ItemStack stack, boolean isFalling) {
         if (!regularMace.get() || !isFalling) return 0;
-        if (stack.getItem() instanceof MaceItem) return 40;
-        return 0;
+        return stack.getItem() instanceof MaceItem ? 40 : 0;
     }
 
     private boolean hasFireProtectionArmor(LivingEntity entity) {
         for (EquipmentSlot slot : AttributeModifierSlot.ARMOR) {
             ItemStack stack = entity.getEquippedStack(slot);
             if (stack.isEmpty()) continue;
-
-            int fireProtection = Utils.getEnchantmentLevel(stack, Enchantments.FIRE_PROTECTION);
-            if (fireProtection > 0) return true;
+            if (Utils.getEnchantmentLevel(stack, Enchantments.FIRE_PROTECTION) > 0) return true;
         }
         return false;
     }

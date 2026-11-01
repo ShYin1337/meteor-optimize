@@ -37,6 +37,7 @@ import java.util.Set;
 public class FireworkMace extends Module {
 
     public enum ClimbAngle { StraightUp, Diagonal }
+    public enum AimTarget { TopCenter, Center, BottomCenter }
 
     private final SettingGroup sgGeneral   = settings.getDefaultGroup();
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
@@ -47,7 +48,7 @@ public class FireworkMace extends Module {
     private final Setting<Double> maxRaiseDistance = sgGeneral.add(new DoubleSetting.Builder()
         .name("max-raise-distance")
         .description("Horizontal distance threshold. Targets closer than this use close-climb-angle; farther targets use far-climb-angle.")
-        .defaultValue(8.0).min(0).sliderMax(20).build());
+        .defaultValue(8.0).min(0).sliderMax(16).build());
 
     private final Setting<ClimbAngle> closeClimbAngle = sgGeneral.add(new EnumSetting.Builder<ClimbAngle>()
         .name("close-climb-angle")
@@ -61,18 +62,23 @@ public class FireworkMace extends Module {
 
     private final Setting<Double> heightThreshold = sgGeneral.add(new DoubleSetting.Builder()
         .name("height-threshold")
-        .description("Vertical height above the target before stopping the climb and switching to chestplate.")
-        .defaultValue(12.0).min(1).sliderMax(50).build());
+        .description("Vertical height above the climb-start Y (locked when entering climb) before stopping the climb.")
+        .defaultValue(8.0).min(1).sliderMax(24).build());
 
-    private final Setting<Double> diveThreshold = sgGeneral.add(new DoubleSetting.Builder()
-        .name("dive-threshold")
-        .description("Max distance from crosshair ray to the target hitbox to be considered 'aimed at target'.")
-        .defaultValue(6.0).min(0.1).sliderMax(10).build());
+    private final Setting<Double> attackRangeHorizontal = sgGeneral.add(new DoubleSetting.Builder()
+        .name("attack-range-horizontal")
+        .description("Horizontal (XZ) distance to the target below which the module switches to chestplate.")
+        .defaultValue(4.5).min(1.0).sliderMax(16).build());
 
-    private final Setting<Double> attackRange = sgGeneral.add(new DoubleSetting.Builder()
-        .name("attack-range")
-        .description("3D distance to the target below which the module switches to chestplate and enables KillAura.")
-        .defaultValue(4.5).min(1).sliderMax(20).build());
+    private final Setting<Double> attackRangeVertical = sgGeneral.add(new DoubleSetting.Builder()
+        .name("attack-range-vertical")
+        .description("Vertical (Y) distance above the target's top surface below which the module switches to chestplate.")
+        .defaultValue(9.0).min(1.0).sliderMax(16).build());
+
+    private final Setting<Boolean> requireNotRising = sgGeneral.add(new BoolSetting.Builder()
+        .name("require-not-rising")
+        .description("Only switch to chestplate when not rising (vy <= 0). Needed for mace smash damage.")
+        .defaultValue(true).build());
 
     private final Setting<Boolean> swapBack = sgGeneral.add(new BoolSetting.Builder()
         .name("swap-back")
@@ -86,23 +92,34 @@ public class FireworkMace extends Module {
 
     private final Setting<Integer> minAttackTicks = sgGeneral.add(new IntSetting.Builder()
         .name("min-attack-ticks")
-        .description("Minimum ticks to stay in the attack stage before wind-burst lift detection is allowed.")
-        .defaultValue(30).min(1).sliderMax(60).build());
-
-    private final Setting<Integer> maxAttackTicksWithoutWind = sgGeneral.add(new IntSetting.Builder()
-        .name("max-attack-ticks-without-wind")
-        .description("Additional ticks after min-attack-ticks before giving up if no wind-burst lift is detected.")
-        .defaultValue(30).min(1).sliderMax(60).build());
+        .description("Minimum ticks to stay in the attack stage before switching to elytra.")
+        .defaultValue(10).min(1).sliderMax(20).build());
 
     private final Setting<Integer> windRisingTimeout = sgGeneral.add(new IntSetting.Builder()
         .name("wind-rising-timeout")
         .description("Max ticks to wait for wind-burst lift to end before forcing the next dive.")
-        .defaultValue(60).min(10).sliderMax(60).build());
+        .defaultValue(30).min(10).sliderMax(60).build());
 
     private final Setting<Double> windRiseMinMomentum = sgGeneral.add(new DoubleSetting.Builder()
         .name("wind-rise-min-momentum")
         .description("When |vy| drops below this during wind-burst lift, consider the apex reached and switch to elytra.")
-        .defaultValue(2.0).min(1.0).sliderMax(3.0).build());
+        .defaultValue(2.0).min(0.0).sliderMax(2.0).build());
+
+    private final Setting<Double> ceilingCheckHeight = sgGeneral.add(new DoubleSetting.Builder()
+        .name("ceiling-check-height")
+        .description("Check this many blocks above head. If blocked, use ceiling avoidance.")
+        .defaultValue(8.0).min(1).sliderMax(24).build());
+
+    private final Setting<Double> wallProbeDistance = sgGeneral.add(new DoubleSetting.Builder()
+        .name("wall-probe-distance")
+        .description("Distance to probe for nearby walls around the target. Used to pick the open direction.")
+        .defaultValue(3.0).min(1).sliderMax(3).build());
+
+    private final Setting<AimTarget> aimTarget = sgGeneral.add(new EnumSetting.Builder<AimTarget>()
+        .name("aim-target")
+        .description("Which point of the target hitbox to aim at during dive: top face center, hitbox center, or bottom face center.")
+        .defaultValue(AimTarget.BottomCenter)
+        .build());
 
     // -------- Targeting --------
     private final Setting<Set<EntityType<?>>> entities = sgTargeting.add(new EntityTypeListSetting.Builder()
@@ -120,20 +137,15 @@ public class FireworkMace extends Module {
         .description("Max distance to search for targets.")
         .defaultValue(64).min(16).sliderMax(128).build());
 
+    private final Setting<Integer> targetScanCount = sgTargeting.add(new IntSetting.Builder()
+        .name("target-scan-count")
+        .description("How many nearest entities to check for a clear line of sight before giving up.")
+        .defaultValue(10).min(1).sliderMax(20).build());
+
     // -------- Aim --------
-    private final Setting<Double> climbAimSmooth = sgAim.add(new DoubleSetting.Builder()
-        .name("climb-aim-smooth")
-        .description("Aim smoothing during the climb phase (0.1 = very smooth, 1.0 = instant).")
-        .defaultValue(0.3).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
-
-    private final Setting<Double> diveAimSmooth = sgAim.add(new DoubleSetting.Builder()
-        .name("dive-aim-smooth")
-        .description("Aim smoothing during the dive phase (0.1 = very smooth, 1.0 = instant).")
-        .defaultValue(0.6).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
-
-    private final Setting<Double> transitionAimSmooth = sgAim.add(new DoubleSetting.Builder()
-        .name("transition-aim-smooth")
-        .description("Aim smoothing during transition phases (chest-swap stall / wind-burst lift).")
+    private final Setting<Double> aimSmooth = sgAim.add(new DoubleSetting.Builder()
+        .name("aim-smooth")
+        .description("Aim smoothing for all phases (0.1 = very smooth, 1.0 = instant).")
         .defaultValue(0.3).min(0.1).max(1.0).sliderRange(0.1, 1.0).build());
 
     // -------- Timing --------
@@ -145,17 +157,17 @@ public class FireworkMace extends Module {
     private final Setting<Integer> minFireworkInterval = sgTiming.add(new IntSetting.Builder()
         .name("min-firework-interval")
         .description("Minimum ticks between firework launches (debounce).")
-        .defaultValue(10).min(1).sliderMax(20).build());
+        .defaultValue(10).min(1).sliderMax(60).build());
 
     private final Setting<Integer> diveAimDelayTicks = sgTiming.add(new IntSetting.Builder()
         .name("dive-aim-delay-ticks")
         .description("Ticks to wait after entering dive before starting to aim at the target.")
-        .defaultValue(1).min(1).sliderMax(20).build());
+        .defaultValue(1).min(1).sliderMax(10).build());
 
     private final Setting<Integer> chestStopTicks = sgTiming.add(new IntSetting.Builder()
         .name("chest-stop-ticks")
         .description("Ticks to hold the chestplate after reaching climb height (to cancel gliding) before switching back to elytra.")
-        .defaultValue(1).min(1).sliderMax(20).build());
+        .defaultValue(1).min(1).sliderMax(10).build());
 
     // ------------------------------------------------------------------
 
@@ -170,16 +182,15 @@ public class FireworkMace extends Module {
     private boolean switching = false;
     private int actionTicks = 0;
     private int pendingPrevSlot = -1;
-    private Runnable pendingOnDone = null;
 
     private int fireworkCooldown = 0;
 
     private boolean weEnabledKillAura = false;
+    private boolean weEnabledAttributeSwap = false;
     private int attackingTicks = 0;
     private int diveTicks = 0;
 
     private boolean gtJumped = false;
-    private boolean gtJumpReleased = false;
     private int gtTick = 0;
 
     private int chestTick = 0;
@@ -188,6 +199,11 @@ public class FireworkMace extends Module {
     private int windRisingTick = 0;
     private boolean windRisingSwitched = false;
     private int windRisingElytraTick = 0;
+    private double windRisingPeakVy = 0;
+
+    private boolean wasLaunchedDuringAttack = false;
+
+    private double climbTargetY = Double.NaN;
 
     public FireworkMace() {
         super(Categories.Combat, "firework-mace",
@@ -234,25 +250,52 @@ public class FireworkMace extends Module {
         switching = false;
         actionTicks = 0;
         pendingPrevSlot = -1;
-        pendingOnDone = null;
         fireworkCooldown = 0;
         attackingTicks = 0;
         diveTicks = 0;
         gtJumped = false;
-        gtJumpReleased = false;
         gtTick = 0;
         chestTick = 0;
         dteTick = 0;
         windRisingTick = 0;
         windRisingSwitched = false;
         windRisingElytraTick = 0;
+        windRisingPeakVy = 0;
+        wasLaunchedDuringAttack = false;
+        climbTargetY = Double.NaN;
     }
 
     private void startGroundTakeoff() {
         gtJumped = false;
-        gtJumpReleased = false;
         gtTick = 0;
+        climbTargetY = Double.NaN;
         stage = Stage.GroundTakeoff;
+    }
+
+    private void enterWindRising() {
+        windRisingTick = 0;
+        windRisingSwitched = false;
+        windRisingElytraTick = 0;
+        windRisingPeakVy = 0;
+        wasLaunchedDuringAttack = false;
+        stage = Stage.WindRising;
+    }
+
+    private void decideNextAfterKillAura() {
+        Aim.stopLooking();
+
+        if (target == null || !isValidTarget(target)) {
+            target = null;
+            stage = Stage.Idle;
+            return;
+        }
+
+        if (wasLaunchedDuringAttack) {
+            enterWindRising();
+        } else {
+            if (mc.options != null) mc.options.jumpKey.setPressed(false);
+            startGroundTakeoff();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -264,22 +307,30 @@ public class FireworkMace extends Module {
 
         if (fireworkCooldown > 0) fireworkCooldown--;
 
-        if (switching) {
-            if (actionTicks > 0) {
-                actionTicks--;
-                if (actionTicks == 0) {
-                    mc.options.useKey.setPressed(false);
-                    if (swapBack.get() && pendingPrevSlot != -1) {
-                        mc.player.getInventory().setSelectedSlot(pendingPrevSlot);
-                    }
-                    switching = false;
-                    pendingPrevSlot = -1;
-                    Runnable cb = pendingOnDone;
-                    pendingOnDone = null;
-                    if (cb != null) {
-                        try { cb.run(); } catch (Exception ignored) { }
-                    }
+        if (stage != Stage.GroundTakeoff && stage != Stage.Idle && mc.player.isOnGround()) {
+            disableKillAura();
+            Aim.stopLooking();
+            releaseKeys();
+
+            switching = false;
+            actionTicks = 0;
+            pendingPrevSlot = -1;
+
+            resetState();
+            target = findTarget();
+            if (target == null) return;
+            startGroundTakeoff();
+            return;
+        }
+
+        if (switching && stage != Stage.GroundTakeoff) {
+            if (actionTicks > 0 && --actionTicks == 0) {
+                mc.options.useKey.setPressed(false);
+                if (swapBack.get() && pendingPrevSlot != -1) {
+                    mc.player.getInventory().setSelectedSlot(pendingPrevSlot);
                 }
+                switching = false;
+                pendingPrevSlot = -1;
             }
             return;
         }
@@ -312,6 +363,8 @@ public class FireworkMace extends Module {
     }
 
     private void tickIdle() {
+        if (mc.player == null) return;
+
         if (target == null) target = findTarget();
         if (target == null) return;
 
@@ -325,29 +378,34 @@ public class FireworkMace extends Module {
     // ------------------------------------------------------------------
 
     private void tickGroundTakeoff() {
+        if (mc.player == null || mc.options == null) return;
+
         if (mc.player.isGliding()) {
+            mc.options.jumpKey.setPressed(false);
             gtJumped = false;
-            gtJumpReleased = false;
             gtTick = 0;
             stage = Stage.Climbing;
+            return;
+        }
+
+        if (!gtJumped && !mc.player.isOnGround()) {
+            tickAirborneRestart();
             return;
         }
 
         if (!gtJumped) {
             if (isElytraEquipped()) {
                 mc.options.jumpKey.setPressed(true);
-                gtJumped = true;
-                gtTick = 0;
-                return;
+            } else {
+                int slot = findElytraInHotbar();
+                if (slot < 0) {
+                    stage = Stage.Idle;
+                    return;
+                }
+                mc.player.getInventory().setSelectedSlot(slot);
+                mc.options.useKey.setPressed(true);
+                mc.options.jumpKey.setPressed(true);
             }
-            int slot = findElytraInHotbar();
-            if (slot < 0) {
-                stage = Stage.Idle;
-                gtJumped = false;
-                return;
-            }
-            mc.options.jumpKey.setPressed(true);
-            switchAndUse(slot, null);
             gtJumped = true;
             gtTick = 0;
             return;
@@ -355,40 +413,88 @@ public class FireworkMace extends Module {
 
         gtTick++;
 
-        if (!gtJumpReleased) {
+        if (gtTick == 1) {
+            mc.options.useKey.setPressed(false);
             mc.options.jumpKey.setPressed(false);
-            gtJumpReleased = true;
             return;
         }
 
         if (!isElytraEquipped()) {
+            if (gtTick % 8 == 1) {
+                int slot = findElytraInHotbar();
+                if (slot >= 0) {
+                    mc.player.getInventory().setSelectedSlot(slot);
+                    mc.options.useKey.setPressed(true);
+                }
+            } else if (gtTick % 8 == 2) {
+                mc.options.useKey.setPressed(false);
+            }
+
             if (gtTick > 40) {
+                mc.options.useKey.setPressed(false);
                 gtJumped = false;
-                gtJumpReleased = false;
                 gtTick = 0;
             }
             return;
         }
 
-        if (mc.player.isOnGround()) {
-            if (gtTick > 15) {
-                gtJumped = false;
-                gtJumpReleased = false;
-                gtTick = 0;
-            }
-            return;
-        }
-
-        if (gtTick % 2 == 1) {
+        if (!mc.player.isOnGround()) {
             mc.options.jumpKey.setPressed(true);
         } else {
-            mc.options.jumpKey.setPressed(false);
+            // 按 1 tick、松 2 tick，每秒约 6.7 次起跳
+            mc.options.jumpKey.setPressed(gtTick % 3 == 2);
         }
 
-        if (gtTick > 100) {
-            stage = Stage.Idle;
+        if (gtTick > 80) {
+            mc.options.jumpKey.setPressed(false);
             gtJumped = false;
-            gtJumpReleased = false;
+            gtTick = 0;
+            stage = Stage.Idle;
+        }
+    }
+
+    private void tickAirborneRestart() {
+        if (mc.player == null || mc.options == null) return;
+
+        gtTick++;
+
+        if (!isElytraEquipped()) {
+            int phase = gtTick % 8;
+            if (phase == 1) {
+                int slot = findElytraInHotbar();
+                if (slot < 0) {
+                    mc.options.useKey.setPressed(false);
+                    stage = Stage.Idle;
+                    gtTick = 0;
+                    return;
+                }
+                if (mc.player.getInventory().getSelectedSlot() != slot) {
+                    mc.player.getInventory().setSelectedSlot(slot);
+                }
+                mc.options.useKey.setPressed(true);
+            } else if (phase == 2) {
+                mc.options.useKey.setPressed(false);
+            } else if (gtTick > 80) {
+                mc.options.useKey.setPressed(false);
+                stage = Stage.Idle;
+                gtTick = 0;
+            }
+            return;
+        }
+
+        mc.options.useKey.setPressed(false);
+
+        if (!mc.player.isOnGround()) {
+            mc.options.jumpKey.setPressed(true);
+        } else {
+            if (gtTick > 10) {
+                mc.options.jumpKey.setPressed(true);
+            }
+        }
+
+        if (gtTick > 120) {
+            mc.options.jumpKey.setPressed(false);
+            stage = Stage.Idle;
             gtTick = 0;
         }
     }
@@ -396,39 +502,131 @@ public class FireworkMace extends Module {
     // ------------------------------------------------------------------
 
     private void tickClimbing() {
-        if (target == null) return;
+        if (mc.player == null || target == null) return;
 
         if (!mc.player.isGliding()) {
             startGroundTakeoff();
             return;
         }
 
+        if (Double.isNaN(climbTargetY)) {
+            climbTargetY = target.getY();
+        }
+
         double dx = target.getX() - mc.player.getX();
         double dz = target.getZ() - mc.player.getZ();
         double horizontalDist = Math.sqrt(dx * dx + dz * dz);
 
-        ClimbAngle angle = horizontalDist < maxRaiseDistance.get()
-            ? closeClimbAngle.get() : farClimbAngle.get();
+        boolean playerCeiling = isCeilingBlocked(mc.player, ceilingCheckHeight.get());
+        boolean targetCeiling = isCeilingBlocked(target, ceilingCheckHeight.get());
 
-        float targetYaw   = (float) Math.toDegrees(Math.atan2(-dx, dz));
-        float targetPitch = angle == ClimbAngle.StraightUp ? -90f : -45f;
+        Vec3d openDir = findOpenDirectionFromTarget(target);
+        boolean targetWalled = openDir != null;
 
-        aimAtDirection(targetYaw, targetPitch, climbAimSmooth.get().floatValue());
+        float targetYaw;
+        float targetPitch;
 
-        double heightGain = mc.player.getY() - target.getY();
+        if (targetCeiling || targetWalled) {
+            targetYaw = openDir != null ? yawTo(openDir.x, openDir.z) : yawTo(dx, dz);
+            targetPitch = -45f;
+        } else if (playerCeiling) {
+            targetYaw = yawTo(dx, dz);
+            targetPitch = -45f;
+        } else {
+            ClimbAngle angle = horizontalDist < maxRaiseDistance.get()
+                ? closeClimbAngle.get() : farClimbAngle.get();
+            targetYaw = yawTo(dx, dz);
+            targetPitch = angle == ClimbAngle.StraightUp ? -90f : -45f;
+        }
+
+        aimAtDirection(targetYaw, targetPitch, aimSmooth.get().floatValue());
+
+        double heightGain = mc.player.getY() - climbTargetY;
         if (heightGain > heightThreshold.get()) {
             chestTick = 0;
+            climbTargetY = Double.NaN;
             stage = Stage.ClimbToChest;
             return;
         }
 
-        if (fireworkCooldown <= 0 && !isBeingBoostedByFirework()) {
+        if (fireworkCooldown <= 0 && isNotBeingBoostedByFirework()) {
             int slot = findFireworkInHotbar();
             if (slot >= 0) {
-                switchAndUse(slot, null);
+                switchAndUse(slot);
                 fireworkCooldown = minFireworkInterval.get();
             }
         }
+    }
+
+    private Vec3d findOpenDirectionFromTarget(Entity target) {
+        if (mc.world == null || target == null) return null;
+
+        double tx = target.getX();
+        double ty = target.getY() + target.getHeight() * 0.5;
+        double tz = target.getZ();
+        Vec3d origin = new Vec3d(tx, ty, tz);
+
+        double probe = wallProbeDistance.get();
+        double[] angles = {0, 45, 90, 135, 180, 225, 270, 315};
+
+        double wallX = 0;
+        double wallZ = 0;
+        int wallCount = 0;
+
+        for (double a : angles) {
+            double rad = Math.toRadians(a);
+            double dx = Math.cos(rad);
+            double dz = Math.sin(rad);
+            Vec3d end = origin.add(dx * probe, 0, dz * probe);
+
+            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                origin, end,
+                RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,
+                target
+            ));
+
+            if (hit.getType() != HitResult.Type.MISS) {
+                wallX += dx;
+                wallZ += dz;
+                wallCount++;
+            }
+        }
+
+        if (wallCount == 0) return null;
+
+        double openX = -wallX;
+        double openZ = -wallZ;
+        double len = Math.sqrt(openX * openX + openZ * openZ);
+
+        if (len < 1e-3) return new Vec3d(0, 0, 1);
+
+        return new Vec3d(openX / len, 0, openZ / len);
+    }
+
+    private boolean isCeilingBlocked(Entity entity, double height) {
+        if (mc.world == null || entity == null) return false;
+
+        Box box = entity.getBoundingBox();
+        double y = box.maxY + 0.05;
+
+        double[] xs = { box.minX, box.maxX };
+        double[] zs = { box.minZ, box.maxZ };
+
+        for (double x : xs) {
+            for (double z : zs) {
+                Vec3d start = new Vec3d(x, y, z);
+                Vec3d end = start.add(0, height, 0);
+                BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                    start, end,
+                    RaycastContext.ShapeType.COLLIDER,
+                    RaycastContext.FluidHandling.NONE,
+                    entity
+                ));
+                if (hit.getType() != HitResult.Type.MISS) return true;
+            }
+        }
+        return false;
     }
 
     private void aimAtDirection(float yaw, float pitch, float smooth) {
@@ -447,12 +645,29 @@ public class FireworkMace extends Module {
         Aim.lookAt(aimPoint, smooth);
     }
 
+    /** Extracted from repeated Math.toDegrees(Math.atan2(-dx, dz)) calls. */
+    private float yawTo(double dx, double dz) {
+        return (float) Math.toDegrees(Math.atan2(-dx, dz));
+    }
+
+    private Vec3d getDiveAimPoint(Entity entity) {
+        Box box = entity.getBoundingBox();
+        double cx = (box.minX + box.maxX) * 0.5;
+        double cz = (box.minZ + box.maxZ) * 0.5;
+
+        return switch (aimTarget.get()) {
+            case TopCenter    -> new Vec3d(cx, box.maxY, cz);
+            case Center       -> new Vec3d(cx, (box.minY + box.maxY) * 0.5, cz);
+            case BottomCenter -> new Vec3d(cx, box.minY, cz);
+        };
+    }
+
     // ------------------------------------------------------------------
 
     private void tickClimbToChest() {
-        if (target == null) return;
+        if (mc.player == null || target == null) return;
 
-        Aim.lookAt(target, transitionAimSmooth.get().floatValue());
+        Aim.lookAt(target, aimSmooth.get().floatValue());
 
         if (!isChestplateEquipped()) {
             int slot = findChestplateInHotbar();
@@ -461,7 +676,7 @@ public class FireworkMace extends Module {
                 stage = Stage.DiveToElytra;
                 return;
             }
-            switchAndUse(slot, null);
+            switchAndUse(slot);
             return;
         }
 
@@ -475,7 +690,10 @@ public class FireworkMace extends Module {
     // ------------------------------------------------------------------
 
     private void tickDiveToElytra() {
+        if (mc.player == null || mc.options == null) return;
+
         if (mc.player.isGliding()) {
+            mc.options.jumpKey.setPressed(false);
             dteTick = 0;
             diveTicks = 0;
             stage = Stage.Diving;
@@ -486,18 +704,13 @@ public class FireworkMace extends Module {
             dteTick++;
 
             if (!mc.player.isOnGround()) {
-                if (dteTick % 2 == 1) {
-                    mc.options.jumpKey.setPressed(true);
-                } else {
-                    mc.options.jumpKey.setPressed(false);
-                }
-            } else {
-                if (dteTick > 10) {
-                    mc.options.jumpKey.setPressed(true);
-                }
+                mc.options.jumpKey.setPressed(true);
+            } else if (dteTick > 10) {
+                mc.options.jumpKey.setPressed(true);
             }
 
-            if (dteTick > 60) {
+            if (dteTick > 80) {
+                mc.options.jumpKey.setPressed(false);
                 stage = Stage.Idle;
                 dteTick = 0;
             }
@@ -510,13 +723,13 @@ public class FireworkMace extends Module {
             dteTick = 0;
             return;
         }
-        switchAndUse(slot, null);
+        switchAndUse(slot);
     }
 
     // ------------------------------------------------------------------
 
     private void tickDiving() {
-        if (target == null) return;
+        if (mc.player == null || target == null) return;
 
         if (!mc.player.isGliding()) {
             dteTick = 0;
@@ -538,36 +751,50 @@ public class FireworkMace extends Module {
 
         diveTicks++;
         if (diveTicks > diveAimDelayTicks.get()) {
-            Aim.lookAt(target, diveAimSmooth.get().floatValue());
+            Aim.lookAt(getDiveAimPoint(target), aimSmooth.get().floatValue());
         }
 
-        double crosshairDist = crosshairToBoxDistance(target);
-        double realDist = mc.player.distanceTo(target);
+        double dx = mc.player.getX() - target.getX();
+        double dz = mc.player.getZ() - target.getZ();
+        double horizontalDist = Math.sqrt(dx * dx + dz * dz);
+        double verticalDist = mc.player.getY() - target.getBoundingBox().maxY;
 
-        if (crosshairDist < diveThreshold.get() && realDist < attackRange.get()) {
-            enableKillAura();
+        boolean horizontalOk = horizontalDist < attackRangeHorizontal.get();
+        boolean verticalOk   = verticalDist < attackRangeVertical.get() && verticalDist > -1.0;
+
+        boolean rising       = mc.player.getVelocity().y > 0.05;
+        boolean risingBlock  = requireNotRising.get() && rising;
+
+        if (horizontalOk && verticalOk && !risingBlock) {
             attackingTicks = 0;
+            wasLaunchedDuringAttack = false;
 
             if (isChestplateEquipped()) {
+                enableKillAura();
+                Aim.stopLooking();
                 stage = Stage.Attacking;
                 return;
             }
-            int slot = findChestplateInHotbar();
-            if (slot < 0) {
-                stage = Stage.Attacking;
-                return;
+
+            if (!switching) {
+                int slot = findChestplateInHotbar();
+                if (slot >= 0) {
+                    enableKillAura();
+                    Aim.stopLooking();
+                    switchAndUse(slot);
+                }
             }
-            switchAndUse(slot, () -> {
-                stage = Stage.Attacking;
-            });
             return;
         }
 
-        if (fireworkCooldown <= 0 && !isBeingBoostedByFirework()) {
-            int slot = findFireworkInHotbar();
-            if (slot >= 0) {
-                switchAndUse(slot, null);
-                fireworkCooldown = minFireworkInterval.get();
+        if (fireworkCooldown <= 0 && isNotBeingBoostedByFirework()) {
+            boolean targetAbovePlayer = target.getY() > mc.player.getY();
+            if (!targetAbovePlayer) {
+                int slot = findFireworkInHotbar();
+                if (slot >= 0) {
+                    switchAndUse(slot);
+                    fireworkCooldown = minFireworkInterval.get();
+                }
             }
         }
     }
@@ -575,6 +802,8 @@ public class FireworkMace extends Module {
     // ------------------------------------------------------------------
 
     private void tickAttacking() {
+        if (mc.player == null) return;
+
         if (target == null || !isValidTarget(target)) {
             Aim.stopLooking();
             target = null;
@@ -584,15 +813,9 @@ public class FireworkMace extends Module {
         }
 
         attackingTicks++;
-        double vy = mc.player.getVelocity().y;
 
-        if (vy > 0.05 && attackingTicks > 2) {
-            disableKillAura();
-            windRisingTick = 0;
-            windRisingSwitched = false;
-            windRisingElytraTick = 0;
-            stage = Stage.WindRising;
-            return;
+        if (mc.player.getVelocity().y > 0.05) {
+            wasLaunchedDuringAttack = true;
         }
 
         if (mc.player.isOnGround()) {
@@ -603,20 +826,20 @@ public class FireworkMace extends Module {
             return;
         }
 
-        if (attackingTicks > minAttackTicks.get() + maxAttackTicksWithoutWind.get()) {
-            disableKillAura();
-            target = null;
-            Aim.stopLooking();
-            stage = Stage.Idle;
+        if (attackingTicks < minAttackTicks.get()) {
+            if (disableOnAttack.get()) toggle();
             return;
         }
 
-        if (disableOnAttack.get()) toggle();
+        disableKillAura();
+        decideNextAfterKillAura();
     }
 
     // ------------------------------------------------------------------
 
     private void tickWindRising() {
+        if (mc.player == null || mc.options == null) return;
+
         windRisingTick++;
 
         if (mc.player.isOnGround() && windRisingTick > 5) {
@@ -624,25 +847,37 @@ public class FireworkMace extends Module {
             return;
         }
 
-        if (mc.player.isGliding()) {
+        if (mc.player.isGliding() && windRisingSwitched) {
+            mc.options.jumpKey.setPressed(false);
             diveTicks = 0;
             stage = Stage.Diving;
             return;
         }
 
         if (target != null) {
-            Aim.lookAt(target, transitionAimSmooth.get().floatValue());
+            Aim.lookAt(target, aimSmooth.get().floatValue());
         }
 
         double vy = mc.player.getVelocity().y;
 
         if (!windRisingSwitched) {
-            boolean lowMomentum = Math.abs(vy) < windRiseMinMomentum.get();
-            boolean timeout = windRisingTick > windRisingTimeout.get();
-
-            if (!lowMomentum && !timeout) {
+            if (isElytraEquipped() && windRisingTick < 5) {
+                int chestSlot = findChestplateInHotbar();
+                if (chestSlot >= 0 && !switching) {
+                    switchAndUse(chestSlot);
+                }
                 return;
             }
+
+            if (Math.abs(vy) > windRisingPeakVy) {
+                windRisingPeakVy = Math.abs(vy);
+            }
+
+            boolean everRising = windRisingPeakVy > 0.2;
+            boolean lowMomentum = everRising && Math.abs(vy) < windRiseMinMomentum.get();
+            boolean timeout = windRisingTick > windRisingTimeout.get();
+
+            if (!lowMomentum && !timeout) return;
 
             if (isElytraEquipped()) {
                 windRisingSwitched = true;
@@ -655,7 +890,7 @@ public class FireworkMace extends Module {
                 stage = Stage.Idle;
                 return;
             }
-            switchAndUse(slot, null);
+            switchAndUse(slot);
             windRisingSwitched = true;
             windRisingElytraTick = 0;
             return;
@@ -665,6 +900,7 @@ public class FireworkMace extends Module {
 
         if (!isElytraEquipped()) {
             if (windRisingElytraTick > 30) {
+                mc.options.jumpKey.setPressed(false);
                 stage = Stage.Idle;
             }
             return;
@@ -673,25 +909,20 @@ public class FireworkMace extends Module {
         if (windRisingElytraTick < 2) return;
 
         if (!mc.player.isOnGround()) {
-            if (windRisingElytraTick % 2 == 0) {
-                mc.options.jumpKey.setPressed(true);
-            } else {
-                mc.options.jumpKey.setPressed(false);
-            }
-        } else {
-            if (windRisingElytraTick > 10) {
-                mc.options.jumpKey.setPressed(true);
-            }
+            mc.options.jumpKey.setPressed(true);
+        } else if (windRisingElytraTick > 10) {
+            mc.options.jumpKey.setPressed(true);
         }
 
-        if (windRisingElytraTick > 60) {
+        if (windRisingElytraTick > 80) {
+            mc.options.jumpKey.setPressed(false);
             stage = Stage.Idle;
         }
     }
 
     // ------------------------------------------------------------------
 
-    private void switchAndUse(int slot, Runnable onDone) {
+    private void switchAndUse(int slot) {
         if (switching) return;
         if (mc.player == null || mc.options == null) return;
 
@@ -699,15 +930,14 @@ public class FireworkMace extends Module {
 
         switching = true;
         pendingPrevSlot = mc.player.getInventory().getSelectedSlot();
-        pendingOnDone = onDone;
 
         mc.player.getInventory().setSelectedSlot(slot);
         mc.options.useKey.setPressed(true);
         actionTicks = Math.max(1, actionHoldTicks.get());
     }
 
-    private boolean isBeingBoostedByFirework() {
-        if (mc.player == null || mc.world == null) return false;
+    private boolean isNotBeingBoostedByFirework() {
+        if (mc.player == null || mc.world == null) return true;
 
         double maxDistSq = 1.5 * 1.5;
         Box search = mc.player.getBoundingBox().expand(2.0);
@@ -715,9 +945,9 @@ public class FireworkMace extends Module {
         for (Entity e : mc.world.getOtherEntities(mc.player, search)) {
             if (!(e instanceof FireworkRocketEntity firework)) continue;
             if (firework.wasShotAtAngle()) continue;
-            if (mc.player.squaredDistanceTo(firework) <= maxDistSq) return true;
+            if (mc.player.squaredDistanceTo(firework) <= maxDistSq) return false;
         }
-        return false;
+        return true;
     }
 
     private boolean isElytraEquipped() {
@@ -758,10 +988,17 @@ public class FireworkMace extends Module {
         return -1;
     }
 
+    // ------------------------------------------------------------------
+
     private Entity findTarget() {
         List<Entity> list = new ArrayList<>();
-        TargetUtils.getList(list, this::isValidTarget, SortPriority.ClosestAngle, 1);
-        return list.isEmpty() ? null : list.getFirst();
+        TargetUtils.getList(list, this::isValidTarget, SortPriority.LowestDistance, targetScanCount.get());
+        if (list.isEmpty()) return null;
+
+        for (Entity e : list) {
+            if (hasLineOfSight(e)) return e;
+        }
+        return list.getFirst();
     }
 
     private boolean isValidTarget(Entity entity) {
@@ -772,8 +1009,7 @@ public class FireworkMace extends Module {
         if (entity instanceof PlayerEntity p && !Friends.get().shouldAttack(p)) return false;
         if (!entities.get().contains(entity.getType())) return false;
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
-        if (mc.player.distanceTo(entity) > targetRange.get()) return false;
-        return true;
+        return !(mc.player.distanceTo(entity) > targetRange.get());
     }
 
     private boolean hasLineOfSight(Entity entity) {
@@ -785,10 +1021,8 @@ public class FireworkMace extends Module {
             (box.minY + box.maxY) * 0.5,
             (box.minZ + box.maxZ) * 0.5
         );
-        Vec3d end = eye.add(center.subtract(eye));
-
         BlockHitResult hit = mc.world.raycast(new RaycastContext(
-            eye, end,
+            eye, center,
             RaycastContext.ShapeType.COLLIDER,
             RaycastContext.FluidHandling.NONE,
             mc.player
@@ -800,29 +1034,7 @@ public class FireworkMace extends Module {
         return blockDist >= targetDist - 1e-3;
     }
 
-    private double crosshairToBoxDistance(Entity entity) {
-        Vec3d eye = mc.player.getEyePos();
-        Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = eye.add(look.multiply(64));
-
-        Box box = entity.getBoundingBox();
-        if (box.raycast(eye, end).isPresent()) return 0;
-
-        Vec3d center = new Vec3d(
-            (box.minX + box.maxX) * 0.5,
-            (box.minY + box.maxY) * 0.5,
-            (box.minZ + box.maxZ) * 0.5
-        );
-        Vec3d toCenter = center.subtract(eye);
-        double t = toCenter.dotProduct(look);
-        if (t < 0) t = 0;
-
-        Vec3d closest = eye.add(look.multiply(t));
-        double dx = Math.max(Math.max(box.minX - closest.x, 0), closest.x - box.maxX);
-        double dy = Math.max(Math.max(box.minY - closest.y, 0), closest.y - box.maxY);
-        double dz = Math.max(Math.max(box.minZ - closest.z, 0), closest.z - box.maxZ);
-        return Math.sqrt(dx * dx + dy * dy + dz * dz);
-    }
+    // ------------------------------------------------------------------
 
     private void enableKillAura() {
         KillAura ka = Modules.get().get(KillAura.class);
@@ -830,14 +1042,37 @@ public class FireworkMace extends Module {
             ka.toggle();
             weEnabledKillAura = true;
         }
+        enableAttributeSwap();
     }
 
     private void disableKillAura() {
-        if (!weEnabledKillAura) return;
+        if (!weEnabledKillAura) {
+            disableAttributeSwap();
+            return;
+        }
+
         KillAura ka = Modules.get().get(KillAura.class);
         if (ka != null && ka.isActive()) {
             ka.toggle();
         }
         weEnabledKillAura = false;
+        disableAttributeSwap();
+    }
+
+    private void enableAttributeSwap() {
+        AttributeSwap as = Modules.get().get(AttributeSwap.class);
+        if (as != null && !as.isActive()) {
+            as.toggle();
+            weEnabledAttributeSwap = true;
+        }
+    }
+
+    private void disableAttributeSwap() {
+        if (!weEnabledAttributeSwap) return;
+        AttributeSwap as = Modules.get().get(AttributeSwap.class);
+        if (as != null && as.isActive()) {
+            as.toggle();
+        }
+        weEnabledAttributeSwap = false;
     }
 }

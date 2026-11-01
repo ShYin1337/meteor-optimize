@@ -132,6 +132,17 @@ public class NoFall extends Module {
         if (mc.options != null) mc.options.useKey.setPressed(false);
     }
 
+    /**
+     * Safely switches the hotbar slot.
+     * PlayerInventory#setSelectedSlot only accepts 0..8; any other value
+     * throws IllegalArgumentException and crashes the game.
+     */
+    private void safeSetSelectedSlot(int slot) {
+        if (mc.player == null) return;
+        if (slot < 0 || slot > 8) return;
+        mc.player.getInventory().setSelectedSlot(slot);
+    }
+
     @EventHandler
     private void onSendPacket(PacketEvent.Send event) {
         if (mc.player == null || mc.world == null) return;
@@ -167,7 +178,7 @@ public class NoFall extends Module {
                     && vanillaPrevSlot >= 0
                     && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()
                     && swapBack.get()) {
-                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    safeSetSelectedSlot(vanillaPrevSlot);
                 }
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
@@ -206,16 +217,17 @@ public class NoFall extends Module {
 
             FindItemResult waterBucket = InvUtils.findInHotbar(Items.WATER_BUCKET);
             if (!waterBucket.found()) return;
+            // Guard: slot must be 0..8 before we ever touch it
+            if (waterBucket.slot() < 0 || waterBucket.slot() > 8) return;
 
             vanillaOriginalYaw = mc.player.getYaw();
             vanillaOriginalPitch = mc.player.getPitch();
             vanillaPrevSlot = mc.player.getInventory().getSelectedSlot();
             vanillaTargetPos = hit.getBlockPos().up();
 
-            mc.player.getInventory().setSelectedSlot(waterBucket.slot());
+            safeSetSelectedSlot(waterBucket.slot());
 
             aimingReady = false;
-            // ★ 用 Aim.rotate（带动画）
             Aim.rotate(
                 Rotations.getYaw(vanillaTargetPos),
                 Rotations.getPitch(vanillaTargetPos),
@@ -231,7 +243,7 @@ public class NoFall extends Module {
             if (mc.player.isOnGround() || mc.player.fallDistance <= 1.5f) {
                 if (swapBack.get() && vanillaPrevSlot >= 0
                     && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                    mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                    safeSetSelectedSlot(vanillaPrevSlot);
                 }
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
@@ -253,7 +265,7 @@ public class NoFall extends Module {
                     new Thread(() -> {
                         try { Thread.sleep(50); } catch (InterruptedException ignored) {}
                         mc.execute(() -> {
-                            if (mc.options != null) mc.options.useKey.setPressed(false);
+                            mc.options.useKey.setPressed(false);
                             attemptRetrieve(duration);
                         });
                     }).start();
@@ -295,9 +307,8 @@ public class NoFall extends Module {
         if (currentWater == null) {
             if (swapBack.get() && vanillaPrevSlot >= 0
                 && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                safeSetSelectedSlot(vanillaPrevSlot);
             }
-            // ★ Aim.rotate
             Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch, rotationSpeed.get(), false, duration, null);
             vanillaState = VanillaState.DONE;
             vanillaTargetPos = null;
@@ -306,27 +317,25 @@ public class NoFall extends Module {
             return;
         }
 
-        // ★ Aim.rotate
         Aim.rotate(
             Rotations.getYaw(currentWater),
             Rotations.getPitch(currentWater),
             80, false, duration,
             () -> {
-                if (mc.player == null || mc.options == null) return;
+                if (mc.player == null) return;
 
                 mc.options.useKey.setPressed(true);
                 new Thread(() -> {
                     try { Thread.sleep(50); } catch (InterruptedException ignored) {}
                     mc.execute(() -> {
-                        if (mc.player == null || mc.options == null) return;
+                        if (mc.player == null) return;
 
                         mc.options.useKey.setPressed(false);
 
                         if (swapBack.get() && vanillaPrevSlot >= 0
                             && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                            mc.player.getInventory().setSelectedSlot(vanillaPrevSlot);
+                            safeSetSelectedSlot(vanillaPrevSlot);
                         }
-                        // ★ Aim.rotate
                         Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch,
                             rotationSpeed.get(), false, duration, null);
                         vanillaState = VanillaState.DONE;
