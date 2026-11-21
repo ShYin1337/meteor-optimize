@@ -230,6 +230,10 @@ public class ESP extends Module {
     private void onRender3D(Render3DEvent event) {
         if (mode.get() == Mode._2D) return;
 
+        // ---- 修复：mc.world 可能为 null ----
+        if (mc.world == null) return;
+        // -----------------------------------
+
         count = 0;
 
         Entity target = null;
@@ -274,6 +278,8 @@ public class ESP extends Module {
     @EventHandler
     private void onRender2D(Render2DEvent event) {
         if (mode.get() != Mode._2D) return;
+
+        if (mc.world == null) return;
 
         Renderer2D.COLOR.begin();
         count = 0;

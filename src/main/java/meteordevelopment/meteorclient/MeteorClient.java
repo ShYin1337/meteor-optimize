@@ -10,7 +10,6 @@ import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.meteor.KeyEvent;
 import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
-import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiThemes;
 import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.gui.tabs.Tabs;
@@ -19,14 +18,13 @@ import meteordevelopment.meteorclient.systems.config.Config;
 import meteordevelopment.meteorclient.systems.hud.screens.HudEditorScreen;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import meteordevelopment.meteorclient.systems.modules.misc.DiscordPresence;
 import meteordevelopment.meteorclient.utils.PostInit;
 import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.ReflectInit;
 import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.misc.StealthLogFilter;
 import meteordevelopment.meteorclient.utils.misc.Version;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
-import meteordevelopment.meteorclient.utils.misc.input.KeyBinds;
 import meteordevelopment.meteorclient.utils.network.OnlinePlayers;
 import meteordevelopment.orbit.EventBus;
 import meteordevelopment.orbit.EventHandler;
@@ -101,6 +99,9 @@ public class MeteorClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        // ★ 1. 安装日志过滤器（在最早期执行）
+        StealthLogFilter.install();
+
         if (INSTANCE == null) {
             INSTANCE = this;
             return;
@@ -110,17 +111,15 @@ public class MeteorClient implements ClientModInitializer {
         mc = MinecraftClient.getInstance();
 
         if (FabricLoader.getInstance().isDevelopmentEnvironment()) {
+            // ★ 2. 隐身模式下静默 Mixin 审计
             LOG.info("Force loading mixins");
             MixinEnvironment.getCurrentEnvironment().audit();
         }
-
-        LOG.info("Initializing {}", NAME);
 
         // Pre-load
         if (!FOLDER.exists()) {
             FOLDER.getParentFile().mkdirs();
             FOLDER.mkdir();
-            Systems.addPreLoadTask(() -> Modules.get().get(DiscordPresence.class).enable());
         }
 
         // Register addons
@@ -170,30 +169,47 @@ public class MeteorClient implements ClientModInitializer {
         }));
     }
 
-    @EventHandler
-    private void onTick(TickEvent.Post event) {
-        if (mc.currentScreen == null && mc.getOverlay() == null && KeyBinds.OPEN_COMMANDS.wasPressed()) {
-            mc.setScreen(new ChatScreen(Config.get().prefix.get(), true));
-        }
-    }
+    // 彻底移除原版 onTick 中的 KeyBinds 检测，交由下面的 onKey 处理
 
     @EventHandler
     private void onKey(KeyEvent event) {
-        if (event.action == KeyAction.Press && KeyBinds.OPEN_GUI.matchesKey(event.input)) {
-            toggleGui();
+        if (event.action == KeyAction.Press) {
+            // 1.21.11 中 event.input 是 KeyInput 对象，用 .key() 获取整数键码
+            int keyCode = event.input.key();
+
+            // 判断键盘输入是否与配置中的 GUI 键位匹配
+            if (Config.get().openGuiKey.get().getValue() == keyCode) {
+                toggleGui();
+            }
+            // 判断键盘输入是否与配置中的指令键位匹配
+            else if (Config.get().openCommandsKey.get().getValue() == keyCode) {
+                if (mc.currentScreen == null && mc.getOverlay() == null) {
+                    mc.setScreen(new ChatScreen(Config.get().prefix.get(), true));
+                }
+            }
         }
     }
 
     @EventHandler
     private void onMouseClick(MouseClickEvent event) {
-        if (event.action == KeyAction.Press && KeyBinds.OPEN_GUI.matchesMouse(event.click)) {
-            toggleGui();
+        if (event.action == KeyAction.Press) {
+            // 1.21.11 中 event.click 是 Click 对象，用 .button() 获取整数键码
+            int mouseButton = event.click.button();
+
+            // 判断鼠标点击是否与配置中的 GUI 键位匹配
+            if (Config.get().openGuiKey.get().getValue() == mouseButton) {
+                toggleGui();
+            }
         }
     }
 
     private void toggleGui() {
-        if (Utils.canCloseGui()) mc.currentScreen.close();
-        else if (Utils.canOpenGui()) Tabs.get().getFirst().openScreen(GuiThemes.get());
+        // 加上判空，消除 IDE 警告并防止意外 NPE
+        if (mc.currentScreen != null && Utils.canCloseGui()) {
+            mc.currentScreen.close();
+        } else if (Utils.canOpenGui()) {
+            Tabs.get().getFirst().openScreen(GuiThemes.get());
+        }
     }
 
     // Hide HUD

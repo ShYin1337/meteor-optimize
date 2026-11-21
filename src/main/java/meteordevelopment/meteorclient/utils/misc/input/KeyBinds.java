@@ -5,28 +5,20 @@
 
 package meteordevelopment.meteorclient.utils.misc.input;
 
-import meteordevelopment.meteorclient.MeteorClient;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.util.InputUtil;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
 import org.lwjgl.glfw.GLFW;
 
 public class KeyBinds {
-    private static final KeyBinding.Category CATEGORY = KeyBinding.Category.create(MeteorClient.identifier("meteor-client"));
-
-    public static KeyBinding OPEN_GUI = new KeyBinding("key.meteor-client.open-gui", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, CATEGORY);
-    public static KeyBinding OPEN_COMMANDS = new KeyBinding("key.meteor-client.open-commands", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_PERIOD, CATEGORY);
+    // ★ 保留变量名，但更换为 Meteor 的 Keybind 类型，防止其他文件大面积报错。
+    // 实际上这些变量不再用于原版注册，仅作占位。
+    public static final Keybind OPEN_GUI = Keybind.fromKey(GLFW.GLFW_KEY_H);
+    public static final Keybind OPEN_COMMANDS = Keybind.fromKey(GLFW.GLFW_KEY_PERIOD);
 
     private KeyBinds() {
     }
 
-    public static KeyBinding[] apply(KeyBinding[] binds) {
-        // Add key binding
-        KeyBinding[] newBinds = new KeyBinding[binds.length + 2];
-
-        System.arraycopy(binds, 0, newBinds, 0, binds.length);
-        newBinds[binds.length] = OPEN_GUI;
-        newBinds[binds.length + 1] = OPEN_COMMANDS;
-
-        return newBinds;
+    // ★ 原版注册方法彻底废弃
+    public static void Register() {
+        // 什么都不做，原版控制菜单绝对不会出现 Meteor
     }
 }

@@ -223,6 +223,9 @@ public class Trajectories extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
+
+        if (mc.world == null) return;
+
         float tickDelta = mc.world.getTickManager().isFrozen() ? 1 : event.tickDelta;
 
         for (PlayerEntity player : mc.world.getPlayers()) {

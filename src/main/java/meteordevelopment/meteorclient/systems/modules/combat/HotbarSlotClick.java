@@ -56,6 +56,9 @@ public class HotbarSlotClick extends Module {
     }
 
     private void performArmorSwitch() {
+
+        if (mc.player == null) return;
+
         int startSlot = mc.player.getInventory().getSelectedSlot();
         int targetSlot = armorSlot.get() - 1; // Convert to 0-based index
 

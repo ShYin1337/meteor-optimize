@@ -581,7 +581,7 @@ public class Modules extends System<Modules> {
         add(new SoundBlocker());
         add(new Spam());
         add(new Swarm());
-        add(new WindowCrash());
+        add(new ServerCrasher());
         add(new XCarry());
     }
 }

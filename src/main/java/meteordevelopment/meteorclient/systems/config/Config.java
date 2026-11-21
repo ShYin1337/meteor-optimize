@@ -12,11 +12,13 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.System;
 import meteordevelopment.meteorclient.systems.Systems;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.nbt.NbtString;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,10 +31,10 @@ public class Config extends System<Config> {
     private final SettingGroup sgVisual = settings.createGroup("Visual");
     private final SettingGroup sgModules = settings.createGroup("Modules");
     private final SettingGroup sgChat = settings.createGroup("Chat");
+    private final SettingGroup sgKeys = settings.createGroup("Keys"); // ★ 新增的按键设置组
     private final SettingGroup sgMisc = settings.createGroup("Misc");
 
     // Visual
-
     public final Setting<Boolean> customFont = sgVisual.add(new BoolSetting.Builder()
         .name("custom-font")
         .description("Use a custom font.")
@@ -132,7 +134,6 @@ public class Config extends System<Config> {
     );
 
     // Modules
-
     public final Setting<List<Module>> hiddenModules = sgModules.add(new ModuleListSetting.Builder()
         .name("hidden-modules")
         .description("Prevent these modules from being rendered as options in the clickgui.")
@@ -155,7 +156,6 @@ public class Config extends System<Config> {
     );
 
     // Chat
-
     public final Setting<String> prefix = sgChat.add(new StringSetting.Builder()
         .name("prefix")
         .description("Prefix.")
@@ -178,8 +178,32 @@ public class Config extends System<Config> {
         .build()
     );
 
-    // Misc
+    // 在你的 Config 类中找到 sgChat 组，添加以下代码：
+    public final Setting<Double> chatNotificationDuration = sgChat.add(new DoubleSetting.Builder()
+        .name("chat-notification-duration")
+        .description("How long to keep chat notifications visible (in seconds).")
+        .defaultValue(3.0) // 默认 3 秒
+        .min(0.5)
+        .sliderRange(0.5, 10.0)
+        .build()
+    );
 
+    // Keys (★ 新增的按键设置)
+    public final Setting<Keybind> openGuiKey = sgKeys.add(new KeybindSetting.Builder()
+        .name("open-gui-key")
+        .description("The keybind to open the GUI.")
+        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_H)) // 默认 H 键
+        .build()
+    );
+
+    public final Setting<Keybind> openCommandsKey = sgKeys.add(new KeybindSetting.Builder()
+        .name("open-commands-key")
+        .description("The keybind to open the commands.")
+        .defaultValue(Keybind.fromKey(GLFW.GLFW_KEY_PERIOD)) // 默认 . 键
+        .build()
+    );
+
+    // Misc
     public final Setting<Integer> rotationHoldTicks = sgMisc.add(new IntSetting.Builder()
         .name("rotation-hold")
         .description("Hold long to hold server side rotation when not sending any packets.")
@@ -207,11 +231,9 @@ public class Config extends System<Config> {
     @Override
     public NbtCompound toTag() {
         NbtCompound tag = new NbtCompound();
-
         tag.putString("version", MeteorClient.VERSION.toString());
         tag.put("settings", settings.toTag());
         tag.put("dontShowAgainPrompts", listToTag(dontShowAgainPrompts));
-
         return tag;
     }
 
@@ -219,7 +241,6 @@ public class Config extends System<Config> {
     public Config fromTag(NbtCompound tag) {
         if (tag.contains("settings")) settings.fromTag(tag.getCompoundOrEmpty("settings"));
         if (tag.contains("dontShowAgainPrompts")) dontShowAgainPrompts = listFromTag(tag, "dontShowAgainPrompts");
-
         return this;
     }
 

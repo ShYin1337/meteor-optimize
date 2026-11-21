@@ -42,6 +42,7 @@ public class Trail extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        if (mc.player == null || mc.world == null) return;
         if (pause.get()
             && mc.player.getX() == mc.player.lastX
             && mc.player.getY() == mc.player.lastY

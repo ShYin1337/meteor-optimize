@@ -223,6 +223,9 @@ public class Notifier extends Module {
 
     @EventHandler
     private void onEntityAdded(EntityAddedEvent event) {
+        // ★ 防断线 NPE
+        if (mc.world == null || mc.player == null) return;
+
         if (!event.entity.getUuid().equals(mc.player.getUuid()) && entities.get().contains(event.entity.getType()) && visualRange.get() && this.event.get() != Event.Despawn) {
             if (event.entity instanceof PlayerEntity) {
                 if ((!visualRangeIgnoreFriends.get() || !Friends.get().isFriend(((PlayerEntity) event.entity))) && (!visualRangeIgnoreFakes.get() || !(event.entity instanceof FakePlayerEntity))) {
@@ -247,6 +250,9 @@ public class Notifier extends Module {
 
     @EventHandler
     private void onEntityRemoved(EntityRemovedEvent event) {
+        // ★ 防断线 NPE
+        if (mc.world == null || mc.player == null) return;
+
         if (!event.entity.getUuid().equals(mc.player.getUuid()) && entities.get().contains(event.entity.getType()) && visualRange.get() && this.event.get() != Event.Spawn) {
             if (event.entity instanceof PlayerEntity) {
                 if ((!visualRangeIgnoreFriends.get() || !Friends.get().isFriend(((PlayerEntity) event.entity))) && (!visualRangeIgnoreFakes.get() || !(event.entity instanceof FakePlayerEntity))) {
@@ -311,6 +317,9 @@ public class Notifier extends Module {
 
     @EventHandler
     private void onReceivePacket(PacketEvent.Receive event) {
+        // ★ 防断线 NPE
+        if (mc.world == null || mc.player == null) return;
+
         switch (event.packet) {
             case PlayerListS2CPacket packet when joinsLeavesMode.get().equals(JoinLeaveModes.Both) || joinsLeavesMode.get().equals(JoinLeaveModes.Joins) -> {
                 if (loginPacket) {
@@ -347,6 +356,9 @@ public class Notifier extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        // ★ 最关键的修复：只要断线或者切服，立刻停止后续所有逻辑，避免 NPE
+        if (mc.world == null || mc.player == null) return;
+
         if (joinsLeavesMode.get() != JoinLeaveModes.None) {
             timer++;
             while (timer >= notificationDelay.get() && !messageQueue.isEmpty()) {

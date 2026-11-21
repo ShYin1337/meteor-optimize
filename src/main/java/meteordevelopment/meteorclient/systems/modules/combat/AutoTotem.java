@@ -5,11 +5,14 @@
 
 package meteordevelopment.meteorclient.systems.modules.combat;
 
+import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
@@ -25,15 +28,25 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.s2c.play.EntityDamageS2CPacket;
 import net.minecraft.network.packet.s2c.play.EntityStatusS2CPacket;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
+import net.minecraft.util.math.Vec3d;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class AutoTotem extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgMainHand = settings.createGroup("Main Hand");
+    private final SettingGroup sgMace = settings.createGroup("Mace Warning");
+    private final SettingGroup sgAFK = settings.createGroup("AFK Protection");
 
     // ---- 副手相关设置 ----
     private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
@@ -149,6 +162,84 @@ public class AutoTotem extends Module {
         .build()
     );
 
+    // ---- 重锤预警相关设置 ----
+    private final Setting<Boolean> maceAlert = sgMace.add(new BoolSetting.Builder()
+        .name("mace-alert")
+        .description("Send a HUD notification and play a sound when someone is about to smash you with a mace.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> maceSwitch = sgMace.add(new BoolSetting.Builder()
+        .name("mace-switch")
+        .description("Force lock a totem (or switch to main hand) when a mace threat is detected.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> maceDistance = sgMace.add(new DoubleSetting.Builder()
+        .name("mace-distance")
+        .description("Maximum distance to check for mace threats.")
+        .defaultValue(16.0)
+        .min(3.0)
+        .sliderRange(3.0, 20.0)
+        .build()
+    );
+
+    private final Setting<Double> maceThreatRadius = sgMace.add(new DoubleSetting.Builder()
+        .name("threat-radius")
+        .description("Radius around you to check if the mace attacker's crosshair intersects.")
+        .defaultValue(3.0)
+        .min(1.0)
+        .sliderRange(1.0, 10.0)
+        .build()
+    );
+
+    private final Setting<Double> minApproachSpeed = sgMace.add(new DoubleSetting.Builder()
+        .name("min-approach-speed")
+        .description("Minimum distance the attacker must close per tick to count as a threat.")
+        .defaultValue(0.3)
+        .min(0.01)
+        .sliderRange(0.01, 0.5)
+        .build()
+    );
+
+    // ★ 调试开关
+    private final Setting<Boolean> debugMace = sgMace.add(new BoolSetting.Builder()
+        .name("debug")
+        .description("Shows detailed mace detection info on the HUD (one persistent line below all notifications).")
+        .defaultValue(false)
+        .build()
+    );
+
+    // ---- AFK 防护设置 ----
+    private final Setting<Boolean> afkProtection = sgAFK.add(new BoolSetting.Builder()
+        .name("afk-protection")
+        .description("Alerts you when you take heavy damage while AFK.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> afkTimeout = sgAFK.add(new IntSetting.Builder()
+        .name("afk-timeout-ms")
+        .description("Time in milliseconds without moving to be considered AFK.")
+        .defaultValue(3000)
+        .min(1000)
+        .sliderRange(1000, 10000)
+        .visible(afkProtection::get)
+        .build()
+    );
+
+    private final Setting<Double> afkMinDamage = sgAFK.add(new DoubleSetting.Builder()
+        .name("min-damage")
+        .description("Minimum health lost in a single hit to trigger the alert while AFK.")
+        .defaultValue(5.0)
+        .min(1.0)
+        .sliderRange(1.0, 20.0)
+        .visible(afkProtection::get)
+        .build()
+    );
+
     // ---- 内部状态 ----
     public boolean locked;
     private int totems, ticks;
@@ -169,6 +260,19 @@ public class AutoTotem extends Module {
     private int lastTotemPopTick = -1;
     private static final int TOTEM_POP_WINDOW = 3;
 
+    // 重锤预警状态
+    private final Map<UUID, Double> lastMaceDistances = new HashMap<>();
+    private long lastMaceAlertTime = 0;
+
+    // AFK 与伤害状态
+    private long lastMoveTime = 0;
+    private float lastHealth = 0;
+    private String lastAttackerName = "Unknown";
+    private long lastAttackTime = 0;
+
+    // Debug HUD key
+    private static final String DEBUG_KEY = "auto-totem-mace";
+
     public AutoTotem() {
         super(Categories.Combat, "auto-totem", "Automatically equips a totem in your offhand and optionally main hand.");
     }
@@ -182,8 +286,17 @@ public class AutoTotem extends Module {
         mainHandLockOnce = false;
         tickCounter = 0;
         lastTotemPopTick = -1;
+        lastMaceDistances.clear();
+        lastMaceAlertTime = 0;
+
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
 
         if (mc.player != null) {
+            lastMoveTime = System.currentTimeMillis();
+            lastHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
+            lastAttackerName = "Unknown";
+            lastAttackTime = 0;
+
             if (mainHandEnable.get()) {
                 int targetSlot = mainHandSlot.get() - 1;
                 prevMainHandHadTotem = mc.player.getInventory().getStack(targetSlot).getItem() == Items.TOTEM_OF_UNDYING;
@@ -201,6 +314,8 @@ public class AutoTotem extends Module {
     public void onDeactivate() {
         mainHandNeedsRefill = false;
         mainHandLockOnce = false;
+        lastMaceDistances.clear();
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
         resetHotbarKeys();
     }
 
@@ -218,8 +333,9 @@ public class AutoTotem extends Module {
 
         tickCounter++;
 
-        // 0. 图腾消耗检测
+        handleAFKAndDamage();
         detectTotemConsumption();
+        checkMaceThreat();
 
         FindItemResult allResult = InvUtils.find(Items.TOTEM_OF_UNDYING);
         totems = allResult.count();
@@ -228,7 +344,6 @@ public class AutoTotem extends Module {
             locked = false;
         }
 
-        // 1. 副手图腾逻辑
         if (mode.get() != Mode.Vanilla) {
             if (ticks >= delay.get()) {
                 boolean low = mc.player.getHealth() + mc.player.getAbsorptionAmount() - PlayerUtils.possibleHealthReductions(explosion.get(), fall.get()) <= health.get();
@@ -321,7 +436,6 @@ public class AutoTotem extends Module {
             ticks++;
         }
 
-        // 2. 主手图腾补充
         if (mainHandEnable.get() && mainHandNeedsRefill && mc.currentScreen instanceof HandledScreen) {
             int targetSlot = mainHandSlot.get() - 1;
             ItemStack mainStack = mc.player.getInventory().getStack(targetSlot);
@@ -336,7 +450,6 @@ public class AutoTotem extends Module {
             mainHandNeedsRefill = false;
         }
 
-        // 3. 主手锁定逻辑
         if (mainHandEnable.get()) {
             int targetSlot = mainHandSlot.get() - 1;
             float currentHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
@@ -369,6 +482,136 @@ public class AutoTotem extends Module {
                         }
                     }
                     case Disabled -> mainHandLockOnce = false;
+                }
+            }
+        }
+    }
+
+    private void handleAFKAndDamage() {
+        if (!afkProtection.get() || mc.player == null || mc.options == null) return;
+
+        long now = System.currentTimeMillis();
+
+        boolean isMoving = mc.options.forwardKey.isPressed() ||
+            mc.options.backKey.isPressed() ||
+            mc.options.leftKey.isPressed() ||
+            mc.options.rightKey.isPressed() ||
+            mc.options.jumpKey.isPressed() ||
+            mc.options.sneakKey.isPressed();
+
+        if (isMoving) {
+            lastMoveTime = now;
+        }
+
+        boolean isAfk = (now - lastMoveTime) >= afkTimeout.get();
+
+        float currentHealth = mc.player.getHealth() + mc.player.getAbsorptionAmount();
+        float healthDrop = lastHealth - currentHealth;
+        lastHealth = currentHealth;
+
+        if (isAfk && healthDrop >= afkMinDamage.get()) {
+            if (now - lastAttackTime < 1000) {
+                ChatUtils.sendNotification(Text.literal("[!] AFK Hit by ").formatted(Formatting.GRAY)
+                    .append(Text.literal(lastAttackerName).formatted(Formatting.RED))
+                    .append(Text.literal(" (-" + String.format("%.1f", healthDrop) + " HP)").formatted(Formatting.YELLOW)));
+            } else {
+                ChatUtils.sendNotification(Text.literal("[!] AFK Damage taken: ").formatted(Formatting.GRAY)
+                    .append(Text.literal(String.format("%.1f", healthDrop) + " HP").formatted(Formatting.RED)));
+            }
+            MeteorClient.playSound(MeteorClient.SOUND_WARNING, 1.0f);
+            lastMoveTime = now;
+        }
+    }
+
+    private void checkMaceThreat() {
+        if (!maceAlert.get() && !maceSwitch.get() && !debugMace.get()) return;
+        if (mc.world == null || mc.player == null) return;
+
+        boolean threatDetected = false;
+        PlayerEntity threatPlayer = null;
+        double maxDist = maceDistance.get();
+        double threatRadiusSq = maceThreatRadius.get() * maceThreatRadius.get();
+        double minDelta = minApproachSpeed.get();
+
+        MutableText bestDebugText = null;
+        double bestDebugDist = Double.MAX_VALUE;
+
+        for (PlayerEntity player : mc.world.getPlayers()) {
+            if (player == mc.player || !player.isAlive()) continue;
+
+            double distSq = player.squaredDistanceTo(mc.player);
+            if (distSq > maxDist * maxDist) {
+                lastMaceDistances.remove(player.getUuid());
+                continue;
+            }
+
+            double currentDist = Math.sqrt(distSq);
+            double yVelocity = player.getVelocity().y;
+            double lastDist = lastMaceDistances.getOrDefault(player.getUuid(), currentDist);
+            lastMaceDistances.put(player.getUuid(), currentDist);
+            double approach = lastDist - currentDist;
+
+            Vec3d eyePos = player.getEyePos();
+            Vec3d lookVec = player.getRotationVec(1.0f);
+            Vec3d selfCenter = mc.player.getEntityPos().add(0, mc.player.getHeight() / 2.0, 0);
+
+            Vec3d toSelfCenter = selfCenter.subtract(eyePos);
+            double projection = toSelfCenter.dotProduct(lookVec);
+
+            double distToRaySq = 999.0;
+            if (projection > 0) {
+                Vec3d closestPointOnRay = eyePos.add(lookVec.multiply(projection));
+                distToRaySq = selfCenter.squaredDistanceTo(closestPointOnRay);
+            }
+
+            // ---- debug 文本：取最近的候选 ----
+            if (debugMace.get() && currentDist < bestDebugDist) {
+                bestDebugDist = currentDist;
+                String aimStr = distToRaySq <= threatRadiusSq ? "§aYes"
+                    : (projection <= 0 ? "§cBehind" : "§cNo");
+                bestDebugText = Text.literal("§7[Mace] §e")
+                    .append(player.getName())
+                    .append(Text.literal(String.format(
+                        " §7| Dist §f%.1f §7| YV §f%.2f §7| Appr §f%.2f §7| Aim %s",
+                        currentDist, yVelocity, approach, aimStr)));
+            }
+
+            // ---- 威胁判断 ----
+            if (yVelocity >= 0) continue;               // 必须正在下落
+            if (approach < minDelta) continue;          // 必须持续靠近
+            if (projection > 0 && distToRaySq <= threatRadiusSq) {
+                threatDetected = true;
+                threatPlayer = player;
+                break;
+            }
+        }
+
+        // 写入/清除持久 debug 行
+        if (debugMace.get()) {
+            if (bestDebugText == null) {
+                bestDebugText = Text.literal("§7[Mace] §8No player in range");
+            }
+            StealthNotificationHud.setDebugText(DEBUG_KEY, bestDebugText);
+        } else {
+            StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        }
+
+        if (threatDetected && threatPlayer != null) {
+            long now = System.currentTimeMillis();
+            if (now - lastMaceAlertTime > 1500) {
+                lastMaceAlertTime = now;
+
+                if (maceAlert.get()) {
+                    ChatUtils.sendNotification(Text.literal("[!] Mace Threat: ").formatted(Formatting.GRAY)
+                        .append(Text.literal(threatPlayer.getName().getString()).formatted(Formatting.RED)));
+                    MeteorClient.playSound(MeteorClient.SOUND_WARNING, 1.0f);
+                }
+
+                if (maceSwitch.get()) {
+                    locked = true;
+                    if (mainHandEnable.get()) {
+                        mainHandLockOnce = false;
+                    }
                 }
             }
         }
@@ -407,6 +650,22 @@ public class AutoTotem extends Module {
 
     @EventHandler(priority = EventPriority.HIGH)
     private void onReceivePacket(PacketEvent.Receive event) {
+        if (event.packet instanceof EntityDamageS2CPacket p) {
+            if (mc.world != null && mc.player != null && p.entityId() == mc.player.getId()) {
+                int causeId = p.sourceCauseId();
+                if (causeId != 0) {
+                    Entity attacker = mc.world.getEntityById(causeId);
+                    if (attacker != null) {
+                        lastAttackerName = attacker.getName().getString();
+                        lastAttackTime = System.currentTimeMillis();
+                    }
+                } else {
+                    lastAttackerName = "Environment";
+                    lastAttackTime = System.currentTimeMillis();
+                }
+            }
+        }
+
         if (!(event.packet instanceof EntityStatusS2CPacket p)) return;
         if (p.getStatus() != EntityStatuses.USE_TOTEM_OF_UNDYING) return;
 

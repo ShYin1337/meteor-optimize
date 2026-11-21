@@ -25,7 +25,6 @@ import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.SimpleBlockRenderer;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.meteorclient.utils.render.postprocess.PostProcessShader;
 import meteordevelopment.meteorclient.utils.render.postprocess.PostProcessShaders;
 import meteordevelopment.meteorclient.utils.world.Dir;
 import meteordevelopment.orbit.EventHandler;
@@ -221,6 +220,9 @@ public class StorageESP extends Module {
 
     @EventHandler
     private void onBlockInteract(InteractBlockEvent event) {
+
+        if (mc.world == null || event.result == null) return;
+
         BlockPos pos = event.result.getBlockPos();
         BlockEntity blockEntity = mc.world.getBlockEntity(pos);
 
@@ -321,9 +323,11 @@ public class StorageESP extends Module {
 
         int excludeDir = 0;
         if (blockEntity instanceof ChestBlockEntity) {
-            BlockState state = mc.world.getBlockState(blockEntity.getPos());
-            if ((state.getBlock() == Blocks.CHEST || state.getBlock() == Blocks.TRAPPED_CHEST) && state.get(ChestBlock.CHEST_TYPE) != ChestType.SINGLE) {
-                excludeDir = Dir.get(ChestBlock.getFacing(state));
+            if (mc.world != null) {
+                BlockState state = mc.world.getBlockState(blockEntity.getPos());
+                if ((state.getBlock() == Blocks.CHEST || state.getBlock() == Blocks.TRAPPED_CHEST) && state.get(ChestBlock.CHEST_TYPE) != ChestType.SINGLE) {
+                    excludeDir = Dir.get(ChestBlock.getFacing(state));
+                }
             }
         }
 

@@ -166,11 +166,16 @@ public class Freecam extends Module {
         fovScale = mc.options.getFovEffectScale().getValue();
         bobView = mc.options.getBobView().getValue();
         if (staticView.get()) {
-            mc.options.getFovEffectScale().setValue((double)0);
+            mc.options.getFovEffectScale().setValue((double) 0);
             mc.options.getBobView().setValue(false);
         }
-        yaw = mc.player.getYaw();
-        pitch = mc.player.getPitch();
+
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player != null) {
+            yaw = mc.player.getYaw();
+            pitch = mc.player.getPitch();
+        }
+        // ------------------------------------
 
         perspective = mc.options.getPerspective();
         speedValue = speed.get();
@@ -235,8 +240,13 @@ public class Freecam extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        if (mc.getCameraEntity().isInsideWall()) mc.getCameraEntity().noClip = true;
-        if (!perspective.isFirstPerson()) mc.options.setPerspective(Perspective.FIRST_PERSON);
+        // ---- 修复：getCameraEntity() 可能返回 null ----
+        Entity cameraEntity = mc.getCameraEntity();
+        if (cameraEntity != null && cameraEntity.isInsideWall()) cameraEntity.noClip = true;
+        // -----------------------------------------------
+        // ---- 修复：perspective 未初始化时为 null ----
+        if (perspective != null && !perspective.isFirstPerson()) mc.options.setPerspective(Perspective.FIRST_PERSON);
+        // ---------------------------------------------
 
         Vec3d forward = Vec3d.fromPolar(0, yaw);
         Vec3d right = Vec3d.fromPolar(0, yaw + 90);
@@ -245,20 +255,22 @@ public class Freecam extends Module {
         double velZ = 0;
 
         if (rotate.get()) {
-            BlockPos crossHairPos;
-            Vec3d crossHairPosition;
-
-            if (mc.crosshairTarget instanceof EntityHitResult) {
-                crossHairPos = ((EntityHitResult) mc.crosshairTarget).getEntity().getBlockPos();
+            // ---- 修复：crosshairTarget 可能为 null；用模式匹配避免 CCE ----
+            HitResult crosshair = mc.crosshairTarget;
+            if (crosshair instanceof EntityHitResult entityHit) {
+                BlockPos crossHairPos = entityHit.getEntity().getBlockPos();
                 Rotations.rotate(Rotations.getYaw(crossHairPos), Rotations.getPitch(crossHairPos), 0, null);
-            } else {
-                crossHairPosition = mc.crosshairTarget.getPos();
-                crossHairPos = ((BlockHitResult) mc.crosshairTarget).getBlockPos();
+            } else if (crosshair instanceof BlockHitResult blockHit) {
+                Vec3d crossHairPosition = crosshair.getPos();
+                BlockPos crossHairPos = blockHit.getBlockPos();
 
-                if (!mc.world.getBlockState(crossHairPos).isAir()) {
+                // ---- 修复：mc.world 可能为 null ----
+                if (mc.world != null && !mc.world.getBlockState(crossHairPos).isAir()) {
                     Rotations.rotate(Rotations.getYaw(crossHairPosition), Rotations.getPitch(crossHairPosition), 0, null);
                 }
+                // ------------------------------------
             }
+            // ----------------------------------------------------------
         }
 
         double s = 0.5;
@@ -315,6 +327,10 @@ public class Freecam extends Module {
 
     @Nullable
     private BlockPos rayCastEntity(Vec3d posVec, Vec3d max, short maxDist) {
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player == null) return null;
+        // ------------------------------------
+
         EntityHitResult res = ProjectileUtil.raycast(
             mc.player,
             posVec,
@@ -333,6 +349,10 @@ public class Freecam extends Module {
 
     @Nullable
     private BlockPos rayCastBlock(Vec3d posVec, Vec3d max) {
+        // ---- 修复：mc.world 可能为 null ----
+        if (mc.world == null) return null;
+        // ------------------------------------
+
         RaycastContext ctx = new RaycastContext(
             posVec,
             max,
@@ -438,6 +458,9 @@ public class Freecam extends Module {
     @EventHandler
     private void onPacketReceive(PacketEvent.Receive event)  {
         if (event.packet instanceof DeathMessageS2CPacket packet) {
+            // ---- 修复：mc.world 可能为 null ----
+            if (mc.world == null) return;
+            // ------------------------------------
             Entity entity = mc.world.getEntityById(packet.playerId());
             if (entity == mc.player && toggleOnDeath.get()) {
                 toggle();
@@ -445,10 +468,12 @@ public class Freecam extends Module {
             }
         }
         else if (event.packet instanceof HealthUpdateS2CPacket packet) {
-            if (mc.player.getHealth() - packet.getHealth() > 0 && toggleOnDamage.get()) {
+            // ---- 修复：mc.player 可能为 null ----
+            if (mc.player != null && mc.player.getHealth() - packet.getHealth() > 0 && toggleOnDamage.get()) {
                 toggle();
                 info("Toggled off because you took damage.");
             }
+            // ------------------------------------
         }
         else if (event.packet instanceof PlayerRespawnS2CPacket) {
             if (isActive()) {
@@ -460,6 +485,9 @@ public class Freecam extends Module {
 
     private boolean checkGuiMove() {
         GUIMove guiMove = Modules.get().get(GUIMove.class);
+        // ---- 修复：guiMove 可能为 null ----
+        if (guiMove == null) return mc.currentScreen != null;
+        // -----------------------------------
         if (mc.currentScreen != null && !guiMove.isActive()) return true;
         return (mc.currentScreen != null && guiMove.isActive() && guiMove.skip());
     }
@@ -479,6 +507,9 @@ public class Freecam extends Module {
     }
 
     public boolean staySneaking() {
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player == null) return false;
+        // ------------------------------------
         return isActive() && !mc.player.getAbilities().flying && staySneaking.get() && isSneaking;
     }
 

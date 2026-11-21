@@ -18,7 +18,6 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import meteordevelopment.meteorclient.systems.modules.combat.AnchorAura;
 import meteordevelopment.meteorclient.systems.modules.combat.CrystalAura;
 import meteordevelopment.meteorclient.systems.modules.combat.KillAura;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
@@ -157,11 +156,16 @@ public class LogoutSpots extends Module {
 
     @Override
     public void onActivate() {
-        lastPlayerList.addAll(mc.getNetworkHandler().getPlayerList());
+        // ---- 修复：networkHandler / world 可能为 null ----
+        if (mc.getNetworkHandler() != null) {
+            lastPlayerList.addAll(mc.getNetworkHandler().getPlayerList());
+        }
         updateLastPlayers();
 
         timer = 10;
-        lastDimension = mc.world.getDimension();
+        // ---- 修复：mc.world 可能为 null ----
+        lastDimension = mc.world != null ? mc.world.getDimension() : null;
+        // ------------------------------------
 
         attackedPlayers.clear();
     }
@@ -175,6 +179,9 @@ public class LogoutSpots extends Module {
 
     private void updateLastPlayers() {
         lastPlayers.clear();
+        // ---- 修复：mc.world 可能为 null ----
+        if (mc.world == null) return;
+        // ------------------------------------
         for (Entity entity : mc.world.getEntities()) {
             if (entity instanceof PlayerEntity) lastPlayers.add((PlayerEntity) entity);
         }
@@ -213,28 +220,29 @@ public class LogoutSpots extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        // ---- 修复：mc.world / mc.getNetworkHandler() 可能为 null ----
+        if (mc.world == null || mc.getNetworkHandler() == null) return;
+        // -----------------------------------------------------------
+
         long now = System.currentTimeMillis();
 
         // Refresh attackedPlayers with current aura targets so their logout also counts
         if (notifyAttackedLogout.get()) {
             KillAura killAura = Modules.get().get(KillAura.class);
-            if (killAura.isActive()) {
+            // ---- 修复：killAura 可能为 null ----
+            if (killAura != null && killAura.isActive()) {
                 Entity t = killAura.getTarget();
                 if (t instanceof PlayerEntity) attackedPlayers.put(t.getUuid(), now);
             }
 
             CrystalAura crystalAura = Modules.get().get(CrystalAura.class);
-            if (crystalAura.isActive()) {
+            // ---- 修复：crystalAura 可能为 null ----
+            if (crystalAura != null && crystalAura.isActive()) {
                 for (LivingEntity t : crystalAura.getTargets()) {
                     if (t instanceof PlayerEntity) attackedPlayers.put(t.getUuid(), now);
                 }
             }
-
-            AnchorAura anchorAura = Modules.get().get(AnchorAura.class);
-            if (anchorAura.isActive()) {
-                PlayerEntity t = anchorAura.getTarget();
-                if (t != null) attackedPlayers.put(t.getUuid(), now);
-            }
+            // -------------------------------------
         }
 
         // Purge stale attack entries

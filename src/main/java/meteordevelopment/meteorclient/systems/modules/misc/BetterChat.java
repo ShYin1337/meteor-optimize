@@ -440,9 +440,7 @@ public class BetterChat extends Module {
     private void drawTexture(DrawContext context, IChatHudLine line, int y, int color) {
         String text = line.meteor$getText().trim();
 
-        // Custom
         int startOffset = 0;
-
         try {
             Matcher m = TIMESTAMP_REGEX.matcher(text);
             if (m.find()) startOffset = m.end() + 1;
@@ -450,17 +448,18 @@ public class BetterChat extends Module {
         catch (IllegalStateException ignored) {}
 
         for (CustomHeadEntry entry : CUSTOM_HEAD_ENTRIES) {
-            // Check prefix
             if (text.startsWith(entry.prefix(), startOffset)) {
                 context.drawTexture(RenderPipelines.GUI_TEXTURED, entry.texture(), 0, y, 0, 0, 8, 8, 64, 64, 64, 64, color);
                 return;
             }
         }
 
-        // Player
         GameProfile sender = getSender(line, text);
         if (sender == null) return;
 
+        // ---- 修复：mc.getNetworkHandler() 可能为 null ----
+        if (mc.getNetworkHandler() == null) return;
+        // ------------------------------------------------
         PlayerListEntry entry = mc.getNetworkHandler().getPlayerListEntry(sender.id());
         if (entry == null) return;
 
@@ -470,13 +469,15 @@ public class BetterChat extends Module {
     private GameProfile getSender(IChatHudLine line, String text) {
         GameProfile sender = line.meteor$getSender();
 
-        // If the packet did not contain a sender field then try to get the sender from the message
         if (sender == null) {
             Matcher usernameMatcher = usernameRegex.matcher(text);
 
             if (usernameMatcher.matches()) {
                 String username = usernameMatcher.group(1);
 
+                // ---- 修复：mc.getNetworkHandler() 可能为 null ----
+                if (mc.getNetworkHandler() == null) return null;
+                // ------------------------------------------------
                 PlayerListEntry entry = mc.getNetworkHandler().getPlayerListEntry(username);
                 if (entry != null) sender = entry.getProfile();
             }
@@ -570,12 +571,16 @@ public class BetterChat extends Module {
 
         hintBaseText.append(Text.literal('\n' + message));
 
-        sendButton.setStyle(sendButton.getStyle()
-            .withFormatting(Formatting.DARK_RED)
-            .withClickEvent(new MeteorClickEvent(Commands.get("say").toString(message)))
-            .withHoverEvent(new HoverEvent.ShowText(
-                hintBaseText
-            )));
+        // ---- 修复：Commands.get("say") 可能为 null ----
+        var sayCommand = Commands.get("say");
+        if (sayCommand != null) {
+            sendButton.setStyle(sendButton.getStyle()
+                .withFormatting(Formatting.DARK_RED)
+                .withClickEvent(new MeteorClickEvent(sayCommand.toString(message)))
+                .withHoverEvent(new HoverEvent.ShowText(hintBaseText)));
+        }
+        // ------------------------------------------------
+
         return sendButton;
     }
 

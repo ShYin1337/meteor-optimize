@@ -8,6 +8,7 @@ package meteordevelopment.meteorclient.systems.modules.combat;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friends;
+import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
@@ -24,6 +25,9 @@ import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.Box;
@@ -121,6 +125,11 @@ public class FireworkMace extends Module {
         .defaultValue(AimTarget.BottomCenter)
         .build());
 
+    private final Setting<Boolean> debugHud = sgGeneral.add(new BoolSetting.Builder()
+        .name("debug")
+        .description("Show current stage and state on the notification HUD (one line, below all notifications).")
+        .defaultValue(false).build());
+
     // -------- Targeting --------
     private final Setting<Set<EntityType<?>>> entities = sgTargeting.add(new EntityTypeListSetting.Builder()
         .name("entities")
@@ -205,6 +214,9 @@ public class FireworkMace extends Module {
 
     private double climbTargetY = Double.NaN;
 
+    // ---- Debug HUD ----
+    private boolean wasDebugOn = false;
+
     public FireworkMace() {
         super(Categories.Combat, "firework-mace",
             "全自动烟花重锤：地面起飞、抬升、切甲刹停、重新滑翔、俯冲、攻击、风爆循环。");
@@ -214,6 +226,9 @@ public class FireworkMace extends Module {
 
     @Override
     public void onActivate() {
+        StealthNotificationHud.clearDebugText("firework-mace");
+        wasDebugOn = false;
+
         resetState();
         if (mc.player == null) return;
 
@@ -235,6 +250,8 @@ public class FireworkMace extends Module {
         Aim.stopLooking();
         releaseKeys();
         disableKillAura();
+        StealthNotificationHud.clearDebugText("firework-mace");
+        wasDebugOn = false;
         resetState();
     }
 
@@ -302,6 +319,14 @@ public class FireworkMace extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        try {
+            tickInternal();
+        } finally {
+            updateDebugHud();
+        }
+    }
+
+    private void tickInternal() {
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.options == null) return;
         if (!mc.player.isAlive()) { resetState(); return; }
 
@@ -1074,5 +1099,65 @@ public class FireworkMace extends Module {
             as.toggle();
         }
         weEnabledAttributeSwap = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Debug HUD
+
+    private void updateDebugHud() {
+        if (!debugHud.get()) {
+            if (wasDebugOn) {
+                StealthNotificationHud.clearDebugText("firework-mace");
+                wasDebugOn = false;
+            }
+            return;
+        }
+        wasDebugOn = true;
+
+        if (mc.player == null) return;
+        StealthNotificationHud.setDebugText("firework-mace", buildDebugText());
+    }
+
+    private Text buildDebugText() {
+        if (mc.player == null) return Text.literal("FireworkMace");
+
+        MutableText t = Text.literal("§7[§bFM§7] ").append(stageText());
+
+        if (target != null && isValidTarget(target)) {
+            t.append(Text.literal(" §7| §e").append(target.getName()));
+            t.append(Text.literal(String.format(" §7| §f%.1fm",
+                mc.player.distanceTo(target))));
+        } else {
+            t.append(Text.literal(" §7| §8No target"));
+        }
+
+        if (fireworkCooldown > 0) {
+            t.append(Text.literal(" §7| §fFW§8:§e" + fireworkCooldown));
+        }
+        if (switching) {
+            t.append(Text.literal(" §7| §dSW"));
+        }
+        if (mc.player.isGliding()) {
+            t.append(Text.literal(" §7| §bGLD"));
+        }
+        if (mc.player.isOnGround()) {
+            t.append(Text.literal(" §7| §aGND"));
+        }
+
+        return t;
+    }
+
+    private Text stageText() {
+        Formatting color = switch (stage) {
+            case Idle          -> Formatting.GRAY;
+            case GroundTakeoff -> Formatting.YELLOW;
+            case Climbing      -> Formatting.AQUA;
+            case ClimbToChest  -> Formatting.GOLD;
+            case DiveToElytra  -> Formatting.LIGHT_PURPLE;
+            case Diving        -> Formatting.BLUE;
+            case Attacking     -> Formatting.RED;
+            case WindRising    -> Formatting.GREEN;
+        };
+        return Text.literal(stage.name()).formatted(color);
     }
 }

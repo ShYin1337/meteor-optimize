@@ -72,6 +72,9 @@ public class WPCatch extends Module {
     }
 
     private void slotSwitch(FindItemResult windCharge, FindItemResult pearl) {
+
+        if (mc.player == null) return;
+
         isRunning = true;
         int startSlot = mc.player.getInventory().getSelectedSlot();
         int delay = swapDelay.get();

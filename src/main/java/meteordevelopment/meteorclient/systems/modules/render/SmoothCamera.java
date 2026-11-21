@@ -18,6 +18,7 @@ import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Objects;
 import java.util.Set;
 
 public class SmoothCamera extends Module {
@@ -25,7 +26,7 @@ public class SmoothCamera extends Module {
 
     private final Setting<Boolean> tpsSync = sgGeneral.add(new BoolSetting.Builder()
         .name("tps-sync")
-        .description("Show the position the server currently believes you are at (client position delayed by half the round-trip time). When off, uses classic EMA smoothing against the live client position.")
+        .description("Show the position the server currently believes you are at (client position delayed by half the round-trip time).")
         .defaultValue(true)
         .build()
     );
@@ -42,7 +43,7 @@ public class SmoothCamera extends Module {
 
     private final Setting<Double> smoothness = sgGeneral.add(new DoubleSetting.Builder()
         .name("smoothness")
-        .description("EMA smoothing factor (used when tps-sync is off, or as fallback).")
+        .description("EMA smoothing factor. Lower = smoother but more lag.")
         .defaultValue(0.15)
         .range(0.01, 1.0)
         .sliderRange(0.01, 0.5)
@@ -80,18 +81,6 @@ public class SmoothCamera extends Module {
         smoothedPos = null;
     }
 
-    // ------------------------------------------------------------------
-    //  Timeline recording
-    // ------------------------------------------------------------------
-
-    /**
-     * Every tick the client sends one PlayerMoveC2SPacket. The server receives
-     * that packet roughly RTT/2 later, so from the server's point of view the
-     * player is at that position at (localSendTime + rtt/2).
-     * Recording (sendTime + rtt/2, position) lets us sample "where the server
-     * thinks we are right now" by looking up the current local time in this
-     * timeline.
-     */
     @EventHandler
     private void onPacketSend(PacketEvent.Send event) {
         if (!tpsSync.get()) return;
@@ -106,16 +95,11 @@ public class SmoothCamera extends Module {
 
         timeline.addLast(new TimedPos(serverViewTime, pos));
 
-        // Drop entries older than 2 seconds
         while (!timeline.isEmpty() && serverViewTime - timeline.peekFirst().time > 2000) {
             timeline.removeFirst();
         }
     }
 
-    /**
-     * When the server corrects our position, that is a hard reset: the timeline
-     * before this moment is no longer accurate relative to the server's view.
-     */
     @EventHandler
     private void onPacketReceive(PacketEvent.Receive event) {
         if (!tpsSync.get()) return;
@@ -142,15 +126,30 @@ public class SmoothCamera extends Module {
         return entry == null ? 0 : entry.getLatency();
     }
 
-    // ------------------------------------------------------------------
-    //  Called by mixin
-    // ------------------------------------------------------------------
-
     /**
-     * Returns the position the camera should be placed at, or null to keep
-     * vanilla behavior.
+     * 返回应叠加到原版相机位置上的修正量。
+     *
+     * correction = smoothedEye - liveEye
+     *
+     * 第三人称：原版位置 = liveEye + 后退距离，加 correction 后 = smoothedEye + 后退距离，距离不变
+     * 第一人称：原版位置 = liveEye，加 correction 后 = smoothedEye
+     * Freecam / 外部 camera：返回 null，完全不干预
      */
-    public Vec3d getTargetCameraPos(float tickDelta) {
+    public Vec3d getCorrection(float tickDelta) {
+        if (mc.player == null) return null;
+
+        // 外部相机（第三方 Freecam 模块等）完全不干预
+        if (mc.getCameraEntity() != mc.player) return null;
+
+        Vec3d liveEye = mc.player.getCameraPosVec(tickDelta);
+        Vec3d smoothedEye = computeSmoothedEye(tickDelta);
+        if (smoothedEye == null) return null;
+
+        return smoothedEye.subtract(liveEye);
+    }
+
+    private Vec3d computeSmoothedEye(float tickDelta) {
+
         if (mc.player == null) return null;
 
         Vec3d livePos = mc.player.getCameraPosVec(tickDelta);
@@ -159,33 +158,19 @@ public class SmoothCamera extends Module {
             return emaSmooth(livePos);
         }
 
-        Vec3d timelinePos = sampleTimeline(System.currentTimeMillis());
-        if (timelinePos == null) {
-            // No packet yet, or haven't sent one for too long: fall back to EMA
-            return emaSmooth(livePos);
-        }
-
-        smoothedPos = timelinePos;
-        firstFrame = false;
-        return timelinePos;
+        Vec3d timelineTarget = sampleTimeline(System.currentTimeMillis());
+        return emaSmooth(Objects.requireNonNullElse(timelineTarget, livePos));
     }
 
-    /**
-     * Samples the timeline at the given local wall-clock time.
-     * Returns null when the timeline cannot produce a position (empty, or
-     * stale beyond maxLag).
-     */
     private Vec3d sampleTimeline(long now) {
         if (timeline.isEmpty()) return null;
 
         TimedPos[] arr = timeline.toArray(new TimedPos[0]);
 
         if (arr.length == 1) {
-            // Only the initial correction packet so far: hold that position
             return arr[0].pos;
         }
 
-        // Inside a [a, b] interval -> lerp
         for (int i = 0; i < arr.length - 1; i++) {
             TimedPos a = arr[i];
             TimedPos b = arr[i + 1];
@@ -198,12 +183,10 @@ public class SmoothCamera extends Module {
             }
         }
 
-        // Older than the first entry -> use the earliest
         if (now < arr[0].time) {
             return arr[0].pos;
         }
 
-        // Newer than the last entry -> stale check
         TimedPos last = arr[arr.length - 1];
         if (now - last.time > maxLag.get()) {
             return null;

@@ -142,7 +142,8 @@ public class GUIMove extends Module {
         Freecam freecam = Modules.get().get(Freecam.class);
 
         if (arrowsRotate.get()) {
-            if (!freecam.isActive()) {
+            if (mc.player == null) return;
+            if (freecam != null && !freecam.isActive()) {
                 float yaw = mc.player.getYaw();
                 float pitch = mc.player.getPitch();
 
@@ -162,8 +163,7 @@ public class GUIMove extends Module {
                 if (Input.isKeyPressed(GLFW_KEY_RIGHT)) dy = rotationDelta;
                 if (Input.isKeyPressed(GLFW_KEY_UP)) dx = -rotationDelta;
                 if (Input.isKeyPressed(GLFW_KEY_DOWN)) dx = rotationDelta;
-
-                freecam.changeLookDirection(dy, dx);
+                if (freecam != null) freecam.changeLookDirection(dy, dx);
             }
         }
     }

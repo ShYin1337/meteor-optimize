@@ -222,6 +222,7 @@ public class HandView extends Module {
     }
 
     private void applyServerRotations(MatrixStack matrix) {
+        if (mc.player == null) return;
         matrix.multiply(RotationAxis.POSITIVE_X.rotationDegrees(mc.player.getPitch() - Rotations.serverPitch));
         matrix.multiply(RotationAxis.POSITIVE_Y.rotationDegrees(mc.player.getYaw() - Rotations.serverYaw));
     }

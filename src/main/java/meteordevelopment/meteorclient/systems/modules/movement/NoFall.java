@@ -11,6 +11,7 @@ import meteordevelopment.meteorclient.mixin.PlayerMoveC2SPacketAccessor;
 import meteordevelopment.meteorclient.mixininterface.IPlayerMoveC2SPacket;
 import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
@@ -24,6 +25,9 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Blocks;
 import net.minecraft.item.*;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -92,6 +96,14 @@ public class NoFall extends Module {
         .build()
     );
 
+    // ★ 调试开关
+    private final Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
+        .name("debug")
+        .description("Show NoFall state machine and packet mode details on the notification HUD (one persistent line).")
+        .defaultValue(false)
+        .build()
+    );
+
     // Vanilla 落地水状态机
     private enum VanillaState {
         IDLE,
@@ -111,6 +123,15 @@ public class NoFall extends Module {
     private static final double CLICK_DISTANCE = 4.5;
     private static final int WATER_SEARCH_RADIUS = 5;
 
+    // ---- Debug HUD ----
+    private static final String DEBUG_KEY = "no-fall";
+    private boolean wasDebugOn = false;
+    // Packet 模式：最近一次改包 / 跳过原因
+    private String debugPacketLast = "-";
+    private long debugPacketLastTime = 0;
+    // Vanilla 模式：最近一次状态迁移原因
+    private String debugVanillaNote = "";
+
     public NoFall() {
         super(Categories.Movement, "no-fall", "Attempts to prevent you from taking fall damage.");
     }
@@ -124,19 +145,23 @@ public class NoFall extends Module {
         vanillaTargetPos = null;
         aimingReady = false;
         vanillaPrevSlot = -1;
+
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
+        debugPacketLast = "-";
+        debugPacketLastTime = 0;
+        debugVanillaNote = "";
     }
 
     @Override
     public void onDeactivate() {
         Aim.stopLooking();
         if (mc.options != null) mc.options.useKey.setPressed(false);
+
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
     }
 
-    /**
-     * Safely switches the hotbar slot.
-     * PlayerInventory#setSelectedSlot only accepts 0..8; any other value
-     * throws IllegalArgumentException and crashes the game.
-     */
     private void safeSetSelectedSlot(int slot) {
         if (mc.player == null) return;
         if (slot < 0 || slot > 8) return;
@@ -146,23 +171,45 @@ public class NoFall extends Module {
     @EventHandler
     private void onSendPacket(PacketEvent.Send event) {
         if (mc.player == null || mc.world == null) return;
-        if (pauseOnMace.get() && mc.player.getMainHandStack().getItem() instanceof MaceItem) return;
+
+        boolean log = debug.get() && event.packet instanceof PlayerMoveC2SPacket;
+
+        if (pauseOnMace.get() && mc.player.getMainHandStack().getItem() instanceof MaceItem) {
+            if (log) debugPacketLast = "skip:mace";
+            return;
+        }
         if (mc.player.getAbilities().creativeMode
             || !(event.packet instanceof PlayerMoveC2SPacket)
             || mode.get() != Mode.Packet
             || ((IPlayerMoveC2SPacket) event.packet).meteor$getTag() == 1337) return;
 
         if (!Modules.get().isActive(Flight.class)) {
-            if (mc.player.isGliding()) return;
-            if (mc.player.getVelocity().y > -0.5) return;
+            if (mc.player.isGliding()) {
+                if (log) debugPacketLast = "skip:gliding";
+                return;
+            }
+            if (mc.player.getVelocity().y > -0.5) {
+                if (log) debugPacketLast = String.format("skip:vy=%.2f", mc.player.getVelocity().y);
+                return;
+            }
             ((PlayerMoveC2SPacketAccessor) event.packet).meteor$setOnGround(true);
+            if (log) { debugPacketLast = "setOnGround(true)"; debugPacketLastTime = System.currentTimeMillis(); }
         } else {
             ((PlayerMoveC2SPacketAccessor) event.packet).meteor$setOnGround(true);
+            if (log) { debugPacketLast = "setOnGround(true) [Flight]"; debugPacketLastTime = System.currentTimeMillis(); }
         }
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        try {
+            tickInternal();
+        } finally {
+            updateDebugHud();
+        }
+    }
+
+    private void tickInternal() {
         if (mc.player == null || mc.world == null || mc.options == null) return;
         if (!Utils.canUpdate()) return;
 
@@ -180,6 +227,7 @@ public class NoFall extends Module {
                     && swapBack.get()) {
                     safeSetSelectedSlot(vanillaPrevSlot);
                 }
+                if (vanillaState != VanillaState.IDLE) debugVanillaNote = "landed -> IDLE";
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
                 aimingReady = false;
@@ -211,14 +259,25 @@ public class NoFall extends Module {
                 mc.player
             ));
 
-            if (hit.getType() != HitResult.Type.BLOCK) return;
+            if (hit.getType() != HitResult.Type.BLOCK) {
+                debugVanillaNote = "no ground raycast";
+                return;
+            }
             double distToGround = start.y - hit.getPos().y;
-            if (distToGround <= 0 || distToGround >= AIM_DISTANCE) return;
+            if (distToGround <= 0 || distToGround >= AIM_DISTANCE) {
+                debugVanillaNote = String.format("distToGround %.1f out of range", distToGround);
+                return;
+            }
 
             FindItemResult waterBucket = InvUtils.findInHotbar(Items.WATER_BUCKET);
-            if (!waterBucket.found()) return;
-            // Guard: slot must be 0..8 before we ever touch it
-            if (waterBucket.slot() < 0 || waterBucket.slot() > 8) return;
+            if (!waterBucket.found()) {
+                debugVanillaNote = "no water bucket";
+                return;
+            }
+            if (waterBucket.slot() < 0 || waterBucket.slot() > 8) {
+                debugVanillaNote = "bad bucket slot " + waterBucket.slot();
+                return;
+            }
 
             vanillaOriginalYaw = mc.player.getYaw();
             vanillaOriginalPitch = mc.player.getPitch();
@@ -235,6 +294,7 @@ public class NoFall extends Module {
                 () -> aimingReady = true
             );
 
+            debugVanillaNote = "IDLE -> AIMING";
             vanillaState = VanillaState.AIMING;
         }
 
@@ -245,6 +305,7 @@ public class NoFall extends Module {
                     && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
                     safeSetSelectedSlot(vanillaPrevSlot);
                 }
+                debugVanillaNote = "aim aborted -> IDLE";
                 vanillaState = VanillaState.IDLE;
                 vanillaTargetPos = null;
                 aimingReady = false;
@@ -259,6 +320,7 @@ public class NoFall extends Module {
                 Vec3d eyes = mc.player.getCameraPosVec(1.0F);
                 double dist = eyes.distanceTo(blockHit.getPos());
                 if (dist <= CLICK_DISTANCE) {
+                    debugVanillaNote = "AIMING -> EXECUTING (click)";
                     vanillaState = VanillaState.EXECUTING;
 
                     mc.options.useKey.setPressed(true);
@@ -310,6 +372,7 @@ public class NoFall extends Module {
                 safeSetSelectedSlot(vanillaPrevSlot);
             }
             Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch, rotationSpeed.get(), false, duration, null);
+            debugVanillaNote = "EXECUTING -> DONE (no water found)";
             vanillaState = VanillaState.DONE;
             vanillaTargetPos = null;
             aimingReady = false;
@@ -338,6 +401,7 @@ public class NoFall extends Module {
                         }
                         Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch,
                             rotationSpeed.get(), false, duration, null);
+                        debugVanillaNote = "EXECUTING -> DONE";
                         vanillaState = VanillaState.DONE;
                         vanillaTargetPos = null;
                         aimingReady = false;
@@ -350,6 +414,95 @@ public class NoFall extends Module {
                 }
             }
         );
+    }
+
+    // ================================================================
+    //  Debug HUD
+    // ================================================================
+
+    private void updateDebugHud() {
+        if (!debug.get()) {
+            if (wasDebugOn) {
+                StealthNotificationHud.clearDebugText(DEBUG_KEY);
+                wasDebugOn = false;
+            }
+            return;
+        }
+        wasDebugOn = true;
+
+        if (mc.player == null) return;
+        StealthNotificationHud.setDebugText(DEBUG_KEY, buildDebugText());
+    }
+
+    private Text buildDebugText() {
+        if (mc.player == null) return Text.literal("NoFall");
+
+        MutableText t = Text.literal("§7[§bNF§7] ");
+        t.append(Text.literal("§f" + mode.get().name()));
+
+        if (mode.get() == Mode.Vanilla) {
+            // 状态机状态
+            Formatting stateColor = switch (vanillaState) {
+                case IDLE      -> Formatting.GRAY;
+                case AIMING    -> Formatting.AQUA;
+                case EXECUTING -> Formatting.GOLD;
+                case DONE      -> Formatting.GREEN;
+            };
+            t.append(Text.literal(" §7| ").append(Text.literal(vanillaState.name()).formatted(stateColor)));
+
+            // 下落距离 / vy
+            t.append(Text.literal(String.format(" §7| FD §f%.2f §7| vy §f%.2f",
+                mc.player.fallDistance, mc.player.getVelocity().y)));
+
+            // 目标方块
+            if (vanillaTargetPos != null) {
+                t.append(Text.literal(String.format(" §7| Tgt §e[%d,%d,%d]",
+                    vanillaTargetPos.getX(), vanillaTargetPos.getY(), vanillaTargetPos.getZ())));
+            }
+
+            // 瞄准状态
+            if (vanillaState == VanillaState.AIMING) {
+                String aimColor = aimingReady ? "§a" : "§e";
+                t.append(Text.literal(" §7| Aim " + aimColor + (aimingReady ? "ready" : "…")));
+            }
+
+            // 槽位
+            if (vanillaPrevSlot >= 0) {
+                int cur = mc.player.getInventory().getSelectedSlot();
+                t.append(Text.literal(" §7| Slot " + vanillaPrevSlot + "->" + cur));
+            }
+
+            // 最近迁移 / 跳过原因
+            if (!debugVanillaNote.isEmpty()) {
+                t.append(Text.literal(" §7| §8" + abbreviate(debugVanillaNote, 40)));
+            }
+        } else {
+            // Packet 模式
+            t.append(Text.literal(" §7| vy §f" +
+                String.format("%.2f", mc.player.getVelocity().y)));
+            t.append(Text.literal(" §7| FD §f" +
+                String.format("%.2f", mc.player.fallDistance)));
+
+            if (mc.player.isGliding()) {
+                t.append(Text.literal(" §7| §bGLD"));
+            }
+            if (mc.player.getMainHandStack().getItem() instanceof MaceItem) {
+                t.append(Text.literal(" §7| §cMACE"));
+            }
+
+            // 最近一次改包 / 跳过
+            if (!debugPacketLast.equals("-")) {
+                long age = System.currentTimeMillis() - debugPacketLastTime;
+                String color = age < 1000 ? "§a" : "§8";
+                t.append(Text.literal(" §7| Last " + color + abbreviate(debugPacketLast, 40)));
+            }
+        }
+
+        return t;
+    }
+
+    private static String abbreviate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
     }
 
     public enum Mode {

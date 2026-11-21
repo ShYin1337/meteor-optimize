@@ -8,7 +8,6 @@ package meteordevelopment.meteorclient.systems.modules.render;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.mixin.ClientPlayerInteractionManagerAccessor;
 import meteordevelopment.meteorclient.mixin.WorldRendererAccessor;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.renderer.text.TextRenderer;
@@ -21,7 +20,6 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.world.HighwayBuilder;
 import meteordevelopment.meteorclient.systems.modules.world.PacketMine;
 import meteordevelopment.meteorclient.utils.render.NametagUtils;
-import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
@@ -288,17 +286,17 @@ public class BreakIndicators extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        // ★ 核心修复：判空 mc.world 和 mc.player
+        if (mc.world == null || mc.player == null || mc.worldRenderer == null) return;
+
         int currentTick = mc.player.age;
         Map<Integer, BlockBreakingInfo> blocks = ((WorldRendererAccessor) mc.worldRenderer).meteor$getBlockBreakingInfos();
 
-        Set<Integer> activePlayers = new HashSet<>();
         for (Map.Entry<Integer, BlockBreakingInfo> entry : blocks.entrySet()) {
             int entityId = entry.getKey();
             BlockBreakingInfo info = entry.getValue();
             BlockPos pos = info.getPos();
             int stage = info.getStage();
-
-            activePlayers.add(entityId);
 
             BlockPos oldTarget = playerTargets.get(entityId);
             if (oldTarget != null && !oldTarget.equals(pos)) {
@@ -397,10 +395,15 @@ public class BreakIndicators extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
+        // ★ 核心修复：防止渲染时世界丢失导致崩溃
+        if (mc.world == null || mc.player == null) return;
         renderBlocks(event);
     }
 
     private void renderBlocks(Render3DEvent event) {
+        // ★ 并发判空
+        if (mc.world == null) return;
+
         for (BreakState state : trackedBlocks.values()) {
             BlockPos pos = state.pos;
             BlockState blockState = mc.world.getBlockState(pos);
@@ -409,8 +412,9 @@ public class BreakIndicators extends Module {
             renderBox(event, pos, orig, state);
         }
 
-        if (packetMine.get() && !Modules.get().get(PacketMine.class).blocks.isEmpty()) {
-            for (PacketMine.MyBlock block : Modules.get().get(PacketMine.class).blocks) {
+        PacketMine packetMineModule = Modules.get().get(PacketMine.class);
+        if (packetMine.get() && packetMineModule != null && !packetMineModule.blocks.isEmpty()) {
+            for (PacketMine.MyBlock block : packetMineModule.blocks) {
                 if (block.mining && block.progress() != Double.POSITIVE_INFINITY) {
                     renderBlockBox(event, block.blockPos);
                 }
@@ -418,7 +422,7 @@ public class BreakIndicators extends Module {
         }
 
         HighwayBuilder b = Modules.get().get(HighwayBuilder.class);
-        if (b.isActive()) {
+        if (b != null && b.isActive()) {
             if (b.normalMining != null) renderBlockBox(event, b.normalMining.blockPos);
             if (b.packetMining != null) renderBlockBox(event, b.packetMining.blockPos);
         }
@@ -455,6 +459,9 @@ public class BreakIndicators extends Module {
     }
 
     private void renderBlockBox(Render3DEvent event, BlockPos pos) {
+        // ★ 并发判空
+        if (mc.world == null) return;
+
         BlockState state = mc.world.getBlockState(pos);
         VoxelShape shape = state.getOutlineShape(mc.world, pos);
         if (shape == null || shape.isEmpty()) return;
@@ -472,6 +479,8 @@ public class BreakIndicators extends Module {
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
+        // ★ 核心修复：防止 2D 文字渲染时崩溃
+        if (mc.world == null || mc.player == null) return;
         if (!showBreakerName.get() && !showProgress.get()) return;
 
         TextRenderer renderer = TextRenderer.get();

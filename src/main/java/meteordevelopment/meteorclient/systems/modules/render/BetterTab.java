@@ -83,10 +83,22 @@ public class BetterTab extends Module {
     public Text getPlayerName(PlayerListEntry playerListEntry) {
         Text name;
         SettingColor color = null;
-        boolean isSelf = playerListEntry.getProfile().id().toString().equals(mc.player.getGameProfile().id().toString());
+
+        // ---- 修复：判空后再比较，避免 mc.player 为 null 时 NPE ----
+        boolean isSelf = mc.player != null
+            && playerListEntry.getProfile() != null
+            && playerListEntry.getProfile().id().equals(mc.player.getGameProfile().id());
+        // ----------------------------------------------------------
 
         name = playerListEntry.getDisplayName();
-        if (name == null) name = Text.literal(playerListEntry.getProfile().name());
+        if (name == null) {
+            // ---- 修复：profile 为空时给出兜底名称 ----
+            String profileName = playerListEntry.getProfile() != null
+                ? playerListEntry.getProfile().name()
+                : "Unknown";
+            name = Text.literal(profileName);
+            // ----------------------------------------
+        }
 
         // ---- 颜色优先级：敌人 > 朋友 > 自己 ----
         if (!isSelf) {
@@ -100,7 +112,7 @@ public class BetterTab extends Module {
         if (isSelf) {
             color = selfColor.get();
         }
-        // ------------------------------------------------
+        // ----------------------------------------
 
         if (color != null) {
             String nameString = name.getString();

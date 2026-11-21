@@ -10,6 +10,7 @@ import meteordevelopment.meteorclient.events.entity.player.AttackEntityEvent;
 import meteordevelopment.meteorclient.events.entity.player.DoAttackEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
@@ -30,6 +31,9 @@ import net.minecraft.item.MaceItem;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.tag.EntityTypeTags;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
@@ -70,6 +74,12 @@ public class AttributeSwap extends Module {
     private final Setting<Integer> swapBackDelay = sgGeneral.add(new IntSetting.Builder()
         .name("swap-back-delay").description("Swap back delay (tick).")
         .defaultValue(1).range(1, 20).visible(swapBack::get).build()
+    );
+
+    private final Setting<Boolean> debugHud = sgGeneral.add(new BoolSetting.Builder()
+        .name("debug")
+        .description("Show swap decisions and target info on the notification HUD (one persistent line below all notifications).")
+        .defaultValue(false).build()
     );
 
     private final Setting<Boolean> smartShieldBreak = sgSwappingOptions.add(new BoolSetting.Builder()
@@ -195,14 +205,34 @@ public class AttributeSwap extends Module {
     private boolean awaitingBack;
     private boolean shieldBreakerUsed = false;
 
+    // ---- Debug HUD ----
+    private static final String DEBUG_KEY = "attribute-swap";
+    private boolean wasDebugOn = false;
+    private String pendingReason = null;
+    private String lastDecision = null;
+    private long lastDecisionTime = 0;
+    private String lastTargetSnap = null;
+
     public AttributeSwap() {
         super(Categories.Combat, "attribute-swap", "Swaps to a target slot when you attack.");
+    }
+
+    @Override
+    public void onActivate() {
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
+        pendingReason = null;
+        lastDecision = null;
+        lastDecisionTime = 0;
+        lastTargetSnap = null;
     }
 
     @Override
     public void onDeactivate() {
         awaitingBack = false;
         shieldBreakerUsed = false;
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
     }
 
     // ================================================================
@@ -214,6 +244,7 @@ public class AttributeSwap extends Module {
         if (mc.player != null && mc.player.fallDistance <= 1.5) {
             shieldBreakerUsed = false;
         }
+        updateDebugHud();
     }
 
     @EventHandler
@@ -237,34 +268,30 @@ public class AttributeSwap extends Module {
     //  Unified swap decision chain
     // ================================================================
 
-    /**
-     * Determines the best hotbar slot to swap to for the given attack.
-     *
-     * @param target         the entity being attacked, or null when swinging at nothing
-     * @param killAuraContext true if the call originates from a KillAura attack (changes Simple-mode behavior)
-     * @return hotbar slot index (0-8), or -1 if no swap should happen
-     */
     private int findBestSwapSlot(Entity target, boolean killAuraContext) {
         if (mc.player == null) return -1;
+
+        // 记录目标快照（即使最终不 swap，debug 也有数据可看）
+        if (target != null) lastTargetSnap = buildTargetSnap(target);
 
         int slot;
 
         // 1. Shield break (axe, then mace if falling)
         slot = findShieldBreakSlot(target);
-        if (slot >= 0) return slot;
+        if (slot >= 0) { pendingReason = "SHIELD"; return slot; }
 
         // 2. Mace smash (falling + mace)
         slot = findMaceSmashSlot(target);
-        if (slot >= 0) return slot;
+        if (slot >= 0) { pendingReason = "MACE"; return slot; }
 
         // 3. Spear hitbox extension (far target)
         slot = findSpearHitboxSlot(target);
-        if (slot >= 0) return slot;
+        if (slot >= 0) { pendingReason = "SPEAR"; return slot; }
 
         // 4. Lunge (manual swing at nothing, used for movement)
         if (!killAuraContext && target == null) {
             slot = findLungeSlot();
-            if (slot >= 0) return slot;
+            if (slot >= 0) { pendingReason = "LUNGE"; return slot; }
         }
 
         // 5. Normal weapon gating + swap
@@ -272,10 +299,16 @@ public class AttributeSwap extends Module {
 
         if (mode.get() == Mode.Simple) {
             if (killAuraContext) return -1;      // KillAura attack = already a hit, no need for swap-on-miss
-            return swapOnMiss.get() ? targetSlot.get() - 1 : -1;
+            if (swapOnMiss.get()) { pendingReason = "SIMPLE"; return targetSlot.get() - 1; }
+            return -1;
         }
 
-        return target != null ? getSmartSlot(target) : -1;
+        if (target != null) {
+            int smartSlot = getSmartSlot(target);
+            if (smartSlot >= 0) pendingReason = "SMART";
+            return smartSlot;
+        }
+        return -1;
     }
 
     // ================================================================
@@ -356,6 +389,11 @@ public class AttributeSwap extends Module {
         int startSlot = mc.player.getInventory().getSelectedSlot();
         if (!InvUtils.swap(slotIndex, swapBack.get())) return;
 
+        // 记录决策（swap 成功后）
+        lastDecision = (pendingReason != null ? pendingReason : "?") + "->" + (slotIndex + 1);
+        lastDecisionTime = System.currentTimeMillis();
+        pendingReason = null;
+
         if (swapBack.get()) {
             new Thread(() -> {
                 Uninterruptibles.sleepUninterruptibly(swapBackDelay.get() * 50L, TimeUnit.MILLISECONDS);
@@ -366,10 +404,6 @@ public class AttributeSwap extends Module {
         }
     }
 
-    /**
-     * Returns whether swapping is blocked by the weapon restriction.
-     * Named negatively so call sites read naturally with {@code if (cannotSwapByWeapon()) return;}.
-     */
     private boolean cannotSwapByWeapon() {
         if (!onlyOnWeapon.get()) return false;
         return !InvUtils.testInMainHand(item ->
@@ -526,9 +560,6 @@ public class AttributeSwap extends Module {
         return score;
     }
 
-    /**
-     * Generic linear enchantment score: level * perLevel, gated by settings and a condition.
-     */
     private double linearEnchant(ItemStack stack, RegistryKey<Enchantment> enchant, boolean enabled, boolean condition, double perLevel) {
         if (!enabled || !condition) return 0;
         int level = Utils.getEnchantmentLevel(stack, enchant);
@@ -594,6 +625,73 @@ public class AttributeSwap extends Module {
             if (Utils.getEnchantmentLevel(stack, Enchantments.FIRE_PROTECTION) > 0) return true;
         }
         return false;
+    }
+
+    // ================================================================
+    //  Debug HUD
+    // ================================================================
+
+    private void updateDebugHud() {
+        if (!debugHud.get()) {
+            if (wasDebugOn) {
+                StealthNotificationHud.clearDebugText(DEBUG_KEY);
+                wasDebugOn = false;
+            }
+            return;
+        }
+        wasDebugOn = true;
+
+        if (mc.player == null) return;
+        StealthNotificationHud.setDebugText(DEBUG_KEY, buildDebugText());
+    }
+
+    private Text buildDebugText() {
+        if (mc.player == null) return Text.literal("AttributeSwap");
+
+        MutableText t = Text.literal("§7[§bASwap§7] ");
+
+        // 模式
+        t.append(Text.literal(mode.get() == Mode.Simple ? "§fSimple" : "§fSmart"));
+
+        // 手持物品 + 槽位
+        ItemStack held = mc.player.getMainHandStack();
+        int heldSlot = mc.player.getInventory().getSelectedSlot() + 1;
+        String heldName = held.isEmpty() ? "§8Empty" : "§e" + abbreviate(held.getName().getString(), 12);
+        t.append(Text.literal(" §7| Hold " + heldName + "§7@" + heldSlot));
+
+        // 最近一次决策（1.5s 内绿色，之后暗灰）
+        if (lastDecision != null) {
+            long age = System.currentTimeMillis() - lastDecisionTime;
+            String color = age < 1500 ? "§a" : "§8";
+            t.append(Text.literal(" §7| Last " + color + lastDecision));
+        }
+
+        // 目标快照
+        if (lastTargetSnap != null) {
+            t.append(Text.literal(" §7| Tgt " + lastTargetSnap));
+        }
+
+        return t;
+    }
+
+    private String buildTargetSnap(Entity target) {
+        String name = target.getName().getString();
+        double dist = mc.player != null ? mc.player.distanceTo(target) : 0;
+
+        if (!(target instanceof LivingEntity living)) {
+            return String.format("§e%s §7%.1fm", name, dist);
+        }
+
+        double armor = living.getAttributeValue(EntityAttributes.ARMOR);
+        float health = living.getHealth();
+        String block = living.isBlocking() ? " §cBLK" : "";
+
+        return String.format("§e%s §7%.1fm §f%.0fHP §f%.0fAR%s",
+            name, dist, health, armor, block);
+    }
+
+    private static String abbreviate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
     }
 
     public enum Mode {

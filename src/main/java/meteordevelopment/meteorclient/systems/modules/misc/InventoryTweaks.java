@@ -13,7 +13,6 @@ import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.meteor.KeyEvent;
 import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
 import meteordevelopment.meteorclient.events.packets.InventoryEvent;
-import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixin.HandledScreenAccessor;
 import meteordevelopment.meteorclient.settings.*;
@@ -168,7 +167,7 @@ public class InventoryTweaks extends Module {
 
     private final Setting<Boolean> buttons = sgStealDump.add(new BoolSetting.Builder()
         .name("inventory-buttons")
-        .description("Shows steal and dump buttons in container guis.")
+        .description("Shows steal and dump buttons in container GUIs.")
         .defaultValue(true)
         .build()
     );
@@ -273,12 +272,14 @@ public class InventoryTweaks extends Module {
     public void onDeactivate() {
         sorter = null;
 
-        if (invOpened) {
+        // ---- 修复：mc.player 可能为 null ----
+        if (invOpened && mc.player != null) {
             mc.player.networkHandler.sendPacket(new CloseHandledScreenC2SPacket(mc.player.playerScreenHandler.syncId));
         }
+        // ------------------------------------
     }
 
-    // Sorting and armour swapping
+    // Sorting and armor swapping
 
     @EventHandler
     private void onKey(KeyEvent event) {
@@ -299,6 +300,10 @@ public class InventoryTweaks extends Module {
     }
 
     private boolean sort() {
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player == null) return false;
+        // ------------------------------------
+
         if (!sortingEnabled.get() || !(mc.currentScreen instanceof HandledScreen<?> screen) || sorter != null || (mc.player.isCreative() && disableInCreative.get()))
             return false;
 
@@ -330,7 +335,9 @@ public class InventoryTweaks extends Module {
     @EventHandler
     private void onTickPost(TickEvent.Post event) {
         // Auto Drop
-        if (!Utils.canUpdate() || mc.currentScreen instanceof HandledScreen<?> || autoDropItems.get().isEmpty()) return;
+        // ---- 修复：mc.player 可能为 null ----
+        if (!Utils.canUpdate() || mc.player == null || mc.currentScreen instanceof HandledScreen<?> || autoDropItems.get().isEmpty()) return;
+        // ------------------------------------
 
         for (int i = autoDropExcludeHotbar.get() ? 9 : 0; i < mc.player.getInventory().size(); i++) {
             ItemStack itemStack = mc.player.getInventory().getStack(i);
@@ -355,6 +362,9 @@ public class InventoryTweaks extends Module {
         if (!antiItemFrame.get() || antiDropOverrideBind.get().isPressed()) return;
         if (!(event.entity instanceof ItemFrameEntity)) return;
 
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player == null) return;
+        // ------------------------------------
         Item item = mc.player.getStackInHand(event.hand).getItem();
         if (antiDropItems.get().contains(item)) event.cancel();
     }
@@ -363,6 +373,10 @@ public class InventoryTweaks extends Module {
     private void onInteractBlock(InteractBlockEvent event) {
         if (!antiItemFrame.get() || antiDropOverrideBind.get().isPressed()) return;
         if (event.hand != Hand.MAIN_HAND) return;
+
+        // ---- 修复：mc.world / event.result / mc.player 可能为 null ----
+        if (mc.world == null || event.result == null || mc.player == null) return;
+        // --------------------------------------------------------------
         Block block = mc.world.getBlockState(event.result.getBlockPos()).getBlock();
         if (!(block instanceof DecoratedPotBlock)) return;
 
@@ -423,7 +437,11 @@ public class InventoryTweaks extends Module {
             if (steal && stealDrop.get()) {
                 if (dropBackwards.get()) {
                     int iCopy = i;
-                    Rotations.rotate(mc.player.getYaw() - 180, mc.player.getPitch(), () -> InvUtils.drop().slotId(iCopy));
+                    // ---- 修复：mc.player 可能为 null（后台线程执行期间可能断线）----
+                    if (mc.player != null) {
+                        Rotations.rotate(mc.player.getYaw() - 180, mc.player.getPitch(), () -> InvUtils.drop().slotId(iCopy));
+                    }
+                    // --------------------------------------------------------------
                 }
             } else InvUtils.shiftClick().slotId(i);
         }
@@ -464,6 +482,9 @@ public class InventoryTweaks extends Module {
 
     @EventHandler
     private void onInventory(InventoryEvent event) {
+        // ---- 修复：mc.player 可能为 null ----
+        if (mc.player == null) return;
+        // ------------------------------------
         ScreenHandler handler = mc.player.currentScreenHandler;
         if (canSteal(handler) && event.packet.syncId() == handler.syncId) {
             if (autoSteal.get()) {

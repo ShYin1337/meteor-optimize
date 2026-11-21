@@ -117,6 +117,7 @@ public class Xray extends Module {
     public static int getAlpha(BlockState state, BlockPos pos) {
         WallHack wallHack = Modules.get().get(WallHack.class);
         Xray xray = Modules.get().get(Xray.class);
+        if (wallHack == null || xray == null) return -1;
 
         if (wallHack.isActive() && wallHack.blocks.get().contains(state.getBlock())) {
             if (MixinPlugin.isIrisPresent && IrisApi.getInstance().isShaderPackInUse()) return 0;

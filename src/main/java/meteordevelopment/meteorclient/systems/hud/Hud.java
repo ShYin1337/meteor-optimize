@@ -132,6 +132,8 @@ public class Hud extends System<Hud> implements Iterable<HudElement> {
         register(CombatHud.INFO);
         register(MapHud.INFO);
         register(KeyboardHud.INFO);
+        register(StealthNotificationHud.INFO);
+        register(PacketRateHud.INFO);
 
         // Default config
         if (isFirstInit) resetToDefaultElements();
@@ -206,6 +208,7 @@ public class Hud extends System<Hud> implements Iterable<HudElement> {
         add(MeteorTextHud.POSITION, -4, -4, XAnchor.Right, YAnchor.Bottom);
         add(MeteorTextHud.OPPOSITE_POSITION, -4, -4 - h, XAnchor.Right, YAnchor.Bottom);
         add(MeteorTextHud.ROTATION, -4, -4 - h * 2, XAnchor.Right, YAnchor.Bottom);
+        add(StealthNotificationHud.INFO, -4, -100, XAnchor.Right, YAnchor.Bottom);
     }
 
     @EventHandler

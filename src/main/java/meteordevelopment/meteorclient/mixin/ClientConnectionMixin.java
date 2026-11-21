@@ -27,6 +27,7 @@ import net.minecraft.network.handler.PacketEncoderException;
 import net.minecraft.network.handler.PacketSizeLogger;
 import net.minecraft.network.listener.ClientPlayPacketListener;
 import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.c2s.play.UpdateSignC2SPacket;
 import net.minecraft.network.packet.s2c.play.BundleS2CPacket;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
@@ -35,6 +36,7 @@ import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -66,6 +68,41 @@ public abstract class ClientConnectionMixin {
     @Inject(method = "connect(Ljava/net/InetSocketAddress;Lnet/minecraft/network/NetworkingBackend;Lnet/minecraft/network/ClientConnection;)Lio/netty/channel/ChannelFuture;", at = @At("HEAD"))
     private static void onConnect(InetSocketAddress address, NetworkingBackend backend, ClientConnection connection, CallbackInfoReturnable<ChannelFuture> cir) {
         MeteorClient.EVENT_BUS.post(ServerConnectEndEvent.get(address));
+    }
+
+    @ModifyVariable(method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;)V", at = @At("HEAD"), argsOnly = true)
+    private Packet<?> cleanSignPacket(Packet<?> packet) {
+        if (packet instanceof UpdateSignC2SPacket signPacket) {
+            String[] originalLines = signPacket.getText();
+            boolean modified = false;
+            String[] newLines = new String[4];
+
+            for (int i = 0; i < 4; i++) {
+                String line = originalLines[i];
+                if (line != null) {
+                    // ★ 只拦截 Meteor 专属的特征词
+                    if (line.contains("key.meteor-client")) {
+
+                        newLines[i] = "fallb";
+                        modified = true;
+                        continue;
+                    }
+                }
+                newLines[i] = line;
+            }
+
+            if (modified) {
+                return new UpdateSignC2SPacket(
+                    signPacket.getPos(),
+                    signPacket.isFront(),
+                    newLines[0],
+                    newLines[1],
+                    newLines[2],
+                    newLines[3]
+                );
+            }
+        }
+        return packet;
     }
 
     @Inject(at = @At("HEAD"), method = "send(Lnet/minecraft/network/packet/Packet;Lio/netty/channel/ChannelFutureListener;)V", cancellable = true)

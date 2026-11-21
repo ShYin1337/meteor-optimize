@@ -12,11 +12,13 @@ import meteordevelopment.meteorclient.systems.modules.render.CameraTweaks;
 import meteordevelopment.meteorclient.systems.modules.render.FreeLook;
 import meteordevelopment.meteorclient.systems.modules.render.Freecam;
 import meteordevelopment.meteorclient.systems.modules.render.NoRender;
+import meteordevelopment.meteorclient.systems.modules.render.SmoothCamera;
 import meteordevelopment.meteorclient.systems.modules.world.HighwayBuilder;
 import net.minecraft.block.enums.CameraSubmersionType;
 import net.minecraft.client.render.Camera;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -28,6 +30,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
 
+@SuppressWarnings("SpellCheckingInspection")
 @Mixin(Camera.class)
 public abstract class CameraMixin implements ICamera {
     @Shadow private boolean thirdPerson;
@@ -37,50 +40,72 @@ public abstract class CameraMixin implements ICamera {
 
     @Shadow protected abstract void setRotation(float yaw, float pitch);
 
+    @Shadow protected abstract void setPos(double x, double y, double z);
+
     @Inject(method = "getSubmersionType", at = @At("HEAD"), cancellable = true)
     private void getSubmergedFluidState(CallbackInfoReturnable<CameraSubmersionType> ci) {
-        if (Modules.get().get(NoRender.class).noLiquidOverlay()) ci.setReturnValue(CameraSubmersionType.NONE);
+        NoRender noRender = Modules.get().get(NoRender.class);
+        if (noRender != null && noRender.noLiquidOverlay()) {
+            ci.setReturnValue(CameraSubmersionType.NONE);
+        }
     }
 
     @ModifyVariable(method = "clipToSpace", at = @At("HEAD"), ordinal = 0, argsOnly = true)
     private float modifyClipToSpace(float d) {
-        if (Modules.get().get(Freecam.class).isActive()) return 0;
+        if (Modules.get().isActive(Freecam.class)) return 0;
 
         CameraTweaks cameraTweaks = Modules.get().get(CameraTweaks.class);
-        return cameraTweaks.isActive() ? (float) cameraTweaks.distance : d;
+        if (cameraTweaks != null && cameraTweaks.isActive()) {
+            return (float) cameraTweaks.distance;
+        }
+        return d;
     }
 
     @Inject(method = "clipToSpace", at = @At("HEAD"), cancellable = true)
     private void onClipToSpace(float desiredCameraDistance, CallbackInfoReturnable<Float> info) {
-        if (Modules.get().get(CameraTweaks.class).clip()) {
+        CameraTweaks cameraTweaks = Modules.get().get(CameraTweaks.class);
+        if (cameraTweaks != null && cameraTweaks.clip()) {
             info.setReturnValue(desiredCameraDistance);
         }
     }
 
     @Inject(method = "update", at = @At("TAIL"))
-    private void onUpdateTail(World area, Entity focusedEntity, boolean thirdPerson, boolean inverseView, float tickProgress, CallbackInfo ci) {
+    private void onUpdateTail(World area, Entity focusedEntity, boolean thirdPerson,
+                              boolean inverseView, float tickProgress, CallbackInfo ci) {
         if (Modules.get().isActive(Freecam.class)) {
             this.thirdPerson = true;
         }
     }
 
-    @ModifyArgs(method = "update", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/render/Camera;setPos(DDD)V"))
+    @ModifyArgs(method = "update", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/render/Camera;setPos(DDD)V"))
     private void onUpdateSetPosArgs(Args args, @Local(argsOnly = true) float tickDelta) {
         Freecam freecam = Modules.get().get(Freecam.class);
-
-        if (freecam.isActive()) {
+        if (freecam != null && freecam.isActive()) {
             args.set(0, freecam.getX(tickDelta));
             args.set(1, freecam.getY(tickDelta));
             args.set(2, freecam.getZ(tickDelta));
+            return;
         }
+
+        SmoothCamera smoothCamera = Modules.get().get(SmoothCamera.class);
+        if (smoothCamera == null || !smoothCamera.isActive()) return;
+
+        Vec3d correction = smoothCamera.getCorrection(tickDelta);
+        if (correction == null) return;
+
+        args.set(0, (double) args.get(0) + correction.x);
+        args.set(1, (double) args.get(1) + correction.y);
+        args.set(2, (double) args.get(2) + correction.z);
     }
 
-    @ModifyArgs(method = "update", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/render/Camera;setRotation(FF)V"))
+    @ModifyArgs(method = "update", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/render/Camera;setRotation(FF)V"))
     private void onUpdateSetRotationArgs(Args args, @Local(argsOnly = true) float tickDelta) {
         Freecam freecam = Modules.get().get(Freecam.class);
         FreeLook freeLook = Modules.get().get(FreeLook.class);
 
-        if (freecam.isActive()) {
+        if (freecam != null && freecam.isActive()) {
             args.set(0, (float) freecam.getYaw(tickDelta));
             args.set(1, (float) freecam.getPitch(tickDelta));
         }
@@ -88,7 +113,7 @@ public abstract class CameraMixin implements ICamera {
             args.set(0, yaw);
             args.set(1, pitch);
         }
-        else if (freeLook.isActive()) {
+        else if (freeLook != null && freeLook.isActive()) {
             args.set(0, freeLook.cameraYaw);
             args.set(1, freeLook.cameraPitch);
         }

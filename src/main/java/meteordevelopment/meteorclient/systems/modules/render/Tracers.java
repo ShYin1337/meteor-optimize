@@ -9,7 +9,6 @@ import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.systems.config.Config;
 import meteordevelopment.meteorclient.systems.enemies.Enemies;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
@@ -185,8 +184,6 @@ public class Tracers extends Module {
         .build()
     );
 
-    // 移除 friendOverride，因为我们现在有独立的 friendColor
-
     private final Setting<SettingColor> playersColor = sgColors.add(new ColorSetting.Builder()
         .name("players-colors")
         .description("The player's color.")
@@ -279,7 +276,8 @@ public class Tracers extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (mc.options.hudHidden || style.get() == TracerStyle.Offscreen) return;
+        // ★ 核心修复：加入 mc.world 和 mc.player 的判空，防止断线/切服崩溃
+        if (mc.world == null || mc.player == null || mc.options.hudHidden || style.get() == TracerStyle.Offscreen) return;
         count = 0;
 
         for (Entity entity : mc.world.getEntities()) {
@@ -304,7 +302,8 @@ public class Tracers extends Module {
 
     @EventHandler
     public void onRender2D(Render2DEvent event) {
-        if (mc.options.hudHidden || style.get() != TracerStyle.Offscreen) return;
+        // ★ 核心修复：加入 mc.world 和 mc.player 的判空
+        if (mc.world == null || mc.player == null || mc.options.hudHidden || style.get() != TracerStyle.Offscreen) return;
         count = 0;
 
         Renderer2D.COLOR.begin();

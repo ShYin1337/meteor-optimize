@@ -61,12 +61,25 @@ public class EntityOwner extends Module {
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
+        // ---- 修复：mc.world 可能为 null（主菜单/加载中/断开连接瞬间）----
+        if (mc.world == null) return;
+        // ---------------------------------------------------------------
+
         for (Entity entity : mc.world.getEntities()) {
             @Nullable LazyEntityReference<LivingEntity> owner;
 
-            if (entity instanceof TameableEntity tameable) owner = tameable.getOwnerReference();
-            else if (entity instanceof EnderPearlEntity pearl) owner = LazyEntityReference.of((LivingEntity)pearl.getOwner());
-            else continue;
+            if (entity instanceof TameableEntity tameable) {
+                owner = tameable.getOwnerReference();
+            }
+            // ---- 修复：pearl.getOwner() 可能为 null，先模式匹配再创建引用 ----
+            else if (entity instanceof EnderPearlEntity pearl
+                && pearl.getOwner() instanceof LivingEntity ownerEntity) {
+                owner = LazyEntityReference.of(ownerEntity);
+            }
+            // ---------------------------------------------------------------
+            else {
+                continue;
+            }
 
             if (owner != null) {
                 Utils.set(pos, entity, event.tickDelta);

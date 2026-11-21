@@ -55,6 +55,9 @@ public class RocketsLauncher extends Module {
     }
 
     private void slotSwitch() {
+
+        if (mc.player ==null) return;
+
         FindItemResult rockets = InvUtils.findInHotbar(Items.FIREWORK_ROCKET);
         if (!rockets.found()) {
             // No rockets found, disable

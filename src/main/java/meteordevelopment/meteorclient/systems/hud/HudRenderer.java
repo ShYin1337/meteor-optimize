@@ -1,8 +1,3 @@
-/*
- * This file is part of the Meteor Client distribution (https://github.com/MeteorDevelopment/meteor-client).
- * Copyright (c) Meteor Development.
- */
-
 package meteordevelopment.meteorclient.systems.hud;
 
 import com.google.common.cache.CacheBuilder;
@@ -12,7 +7,6 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.meteor.CustomFontChangedEvent;
-import meteordevelopment.meteorclient.mixininterface.IGameRenderer;
 import meteordevelopment.meteorclient.renderer.*;
 import meteordevelopment.meteorclient.renderer.text.CustomTextRenderer;
 import meteordevelopment.meteorclient.renderer.text.Font;
@@ -51,8 +45,10 @@ public class HudRenderer {
         .maximumSize(4)
         .expireAfterAccess(Duration.ofMinutes(10))
         .removalListener(notification -> {
-            if (notification.wasEvicted())
-                ((FontHolder) notification.getValue()).destroy();
+            if (notification.wasEvicted()) {
+                FontHolder holder = (FontHolder) notification.getValue();
+                if (holder != null) holder.destroy();
+            }
         })
         .build(CacheLoader.from(HudRenderer::loadFont));
 
@@ -81,7 +77,6 @@ public class HudRenderer {
         Renderer2D.COLOR.render();
 
         if (hud.hasCustomFont()) {
-            // Render fonts that were visited this frame and move to cache which weren't visited
             for (Iterator<FontHolder> it = fontsInUse.values().iterator(); it.hasNext(); ) {
                 FontHolder fontHolder = it.next();
 
@@ -166,6 +161,7 @@ public class HudRenderer {
 
         return width;
     }
+
     public double text(String text, double x, double y, Color color, boolean shadow) {
         return text(text, x, y, color, shadow, -1);
     }
@@ -181,12 +177,15 @@ public class HudRenderer {
         VanillaTextRenderer.INSTANCE.scale = (scale == -1 ? hud.getTextScale() : scale) * 2;
         return VanillaTextRenderer.INSTANCE.getWidth(text, shadow);
     }
+
     public double textWidth(String text, boolean shadow) {
         return textWidth(text, shadow, -1);
     }
+
     public double textWidth(String text, double scale) {
         return textWidth(text, false, scale);
     }
+
     public double textWidth(String text) {
         return textWidth(text, false, -1);
     }
@@ -200,9 +199,11 @@ public class HudRenderer {
         VanillaTextRenderer.INSTANCE.scale = (scale == -1 ? hud.getTextScale() : scale) * 2;
         return VanillaTextRenderer.INSTANCE.getHeight(shadow);
     }
+
     public double textHeight(boolean shadow) {
         return textHeight(shadow, -1);
     }
+
     public double textHeight() {
         return textHeight(false, -1);
     }
@@ -219,7 +220,7 @@ public class HudRenderer {
         RenderUtils.drawItem(drawContext, itemStack, x, y, scale, overlay);
     }
 
-    public void entity(LivingEntity entity,  int x, int y, int width, int height, float yaw, float pitch) {
+    public void entity(LivingEntity entity, int x, int y, int width, int height, float yaw, float pitch) {
         float previousBodyYaw = entity.bodyYaw;
         float previousYaw = entity.getYaw();
         float previousPitch = entity.getPitch();
@@ -256,18 +257,15 @@ public class HudRenderer {
     }
 
     private FontHolder getFontHolder(double scale, boolean render) {
-        // Calculate font height
         if (scale == -1) scale = hud.getTextScale();
         int height = (int) Math.round(scale / SCALE_TO_HEIGHT);
 
-        // Check fonts in use
         FontHolder fontHolder = fontsInUse.get(height);
         if (fontHolder != null) {
             if (render) fontHolder.visited = true;
             return fontHolder;
         }
 
-        // Create font if not in cache otherwise remove from cache and add to fonts in use
         if (render) {
             fontHolder = fontCache.getIfPresent(height);
             if (fontHolder == null) fontHolder = loadFont(height);
@@ -279,7 +277,6 @@ public class HudRenderer {
             return fontHolder;
         }
 
-        // Otherwise get from cache
         return fontCache.getUnchecked(height);
     }
 
@@ -289,11 +286,13 @@ public class HudRenderer {
 
     @EventHandler
     private void onCustomFontChanged(CustomFontChangedEvent event) {
-        // Need to destroy both fonts in use and in cache because they were not evicted from the cache automatically
-        for (FontHolder fontHolder : fontsInUse.values()) fontHolder.destroy();
-        for (FontHolder fontHolder : fontCache.asMap().values()) fontHolder.destroy();
+        for (FontHolder fontHolder : fontsInUse.values()) {
+            if (fontHolder != null) fontHolder.destroy();   // ★ 判空
+        }
+        for (FontHolder fontHolder : fontCache.asMap().values()) {
+            if (fontHolder != null) fontHolder.destroy();   // ★ 判空
+        }
 
-        // Clear collections
         fontsInUse.clear();
         fontCache.invalidateAll();
     }

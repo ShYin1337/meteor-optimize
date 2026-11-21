@@ -9,6 +9,7 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friends;
+import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
@@ -23,6 +24,8 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.*;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
@@ -128,6 +131,14 @@ public class KillAura extends Module {
         .build()
     );
 
+    // ★ 调试开关
+    private final Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
+        .name("debug")
+        .description("Show KillAura status on the notification HUD (one persistent line below all notifications).")
+        .defaultValue(false)
+        .build()
+    );
+
     private final Setting<Double> fov = sgTargeting.add(new DoubleSetting.Builder()
         .name("fov")
         .description("Rotation FOV. Only rotate when target is within yaw/pitch FOV.")
@@ -210,12 +221,15 @@ public class KillAura extends Module {
     private boolean fallAttackShieldDouble = false;
 
     // 长矛状态追踪：只有主手连续持有长矛 1 tick 以上，长矛加成才会生效
-    // （因为切换槽位后，服务器需要 1 tick 才能同步到手持物品）
     private boolean heldSpearLastTick = false;
     private boolean spearBonusActive = false;
 
     // 追踪每个数字键上一 tick 是否处于按下状态
     private final boolean[] hotbarKeyLastState = new boolean[9];
+
+    // ---- Debug HUD ----
+    private static final String DEBUG_KEY = "kill-aura";
+    private boolean wasDebugOn = false;
 
     public KillAura() {
         super(Categories.Combat, "kill-aura", "Attacks specified entities around you.");
@@ -231,6 +245,9 @@ public class KillAura extends Module {
         heldSpearLastTick = false;
         spearBonusActive = false;
         for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
+
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
     }
 
     @Override
@@ -249,11 +266,12 @@ public class KillAura extends Module {
         fallAttackShieldDouble = false;
         heldSpearLastTick = false;
         spearBonusActive = false;
+
+        StealthNotificationHud.clearDebugText(DEBUG_KEY);
+        wasDebugOn = false;
     }
 
     // ---- 统一的实体过滤方法 ----
-    // FOV 检查已从目标筛选中移除：目标可以超出 FOV，
-    // FOV 只在 handleAim 中决定是否转头。
     private boolean isValidTarget(Entity entity) {
         if (mc.player == null || mc.getCameraEntity() == null) return false;
 
@@ -278,28 +296,16 @@ public class KillAura extends Module {
         );
     }
 
-    /**
-     * 获取长矛距离加成。
-     * 只有主手连续持有长矛 1 tick 以上（spearBonusActive）才生效，
-     * 因为切换槽位后服务器需要 1 tick 才能同步到手持物品。
-     */
     private double getSpearRangeBonus() {
         if (!spearBonusActive) return 0;
         return SPEAR_RANGE_BONUS;
     }
 
-    /**
-     * 获取当前手持武器的碰撞箱膨胀量。
-     * 只有主手连续持有长矛 1 tick 以上（spearBonusActive）才生效。
-     */
     private double getHitboxExpansion() {
         if (!spearBonusActive) return 0;
         return SPEAR_STAB_HITBOX_EXPANSION;
     }
 
-    /**
-     * 获取实体的攻击检测碰撞箱（含长矛膨胀）。
-     */
     private Box getAttackBox(Entity entity) {
         Box box = entity.getBoundingBox();
         double expansion = getHitboxExpansion();
@@ -308,6 +314,14 @@ public class KillAura extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        try {
+            tickInternal();
+        } finally {
+            updateDebugHud();
+        }
+    }
+
+    private void tickInternal() {
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.options == null) {
             return;
         }
@@ -423,7 +437,6 @@ public class KillAura extends Module {
                     Aim.stopLooking();
                     return;
                 }
-                // FOV 只在这里决定是否转头：目标不在 FOV 内时不转头
                 if (!isWithinFov(target)) {
                     Aim.stopLooking();
                     return;
@@ -501,7 +514,6 @@ public class KillAura extends Module {
     private void attack(Entity target) {
         if (mc.player == null || mc.interactionManager == null) return;
 
-        // ---- 下落攻击次数控制 ----
         boolean isFalling = mc.player.fallDistance > 1.5f;
 
         if (isFalling) {
@@ -520,7 +532,6 @@ public class KillAura extends Module {
             }
         }
 
-        // 暴击等待逻辑
         if (preferCriticals.get()
             && !mc.player.isClimbing()
             && !mc.player.isInFluid()
@@ -535,17 +546,11 @@ public class KillAura extends Module {
         hitTimer = 0;
     }
 
-    /**
-     * 检查主手是否正持有长矛。
-     */
     private boolean isHoldingSpear() {
         if (mc.player == null) return false;
         return mc.player.getMainHandStack().isIn(ItemTags.SPEARS);
     }
 
-    /**
-     * 在快捷栏中查找长矛，返回槽位索引，找不到返回 -1。
-     */
     private int findSpearInHotbar() {
         if (mc.player == null) return -1;
         for (int i = 0; i < 9; i++) {
@@ -557,10 +562,6 @@ public class KillAura extends Module {
         return -1;
     }
 
-    /**
-     * FOV 判定（仅用于决定是否转头）：
-     * 以摄像机中心为原点，要求水平 yaw 差 ≤ fov，垂直 pitch 差 ≤ fov。
-     */
     private boolean isWithinFov(Entity entity) {
         if (mc.player == null) return false;
         double fovValue = fov.get();
@@ -612,6 +613,86 @@ public class KillAura extends Module {
 
     public Entity getTarget() {
         return targets.isEmpty() ? null : targets.getFirst();
+    }
+
+    // ================================================================
+    //  Debug HUD
+    // ================================================================
+
+    private void updateDebugHud() {
+        if (!debug.get()) {
+            if (wasDebugOn) {
+                StealthNotificationHud.clearDebugText(DEBUG_KEY);
+                wasDebugOn = false;
+            }
+            return;
+        }
+        wasDebugOn = true;
+
+        if (mc.player == null) return;
+        StealthNotificationHud.setDebugText(DEBUG_KEY, buildDebugText());
+    }
+
+    private Text buildDebugText() {
+        if (mc.player == null) return Text.literal("KillAura");
+
+        MutableText t = Text.literal("§7[§bKA§7] ");
+
+        // 状态
+        t.append(Text.literal(attacking ? "§aAtk" : "§8Idle"));
+
+        // 目标
+        Entity primary = targets.isEmpty() ? null : targets.getFirst();
+        if (primary != null) {
+            double dist = mc.player.distanceTo(primary);
+            String hpStr = primary instanceof LivingEntity le
+                ? String.format(" §f%.0fHP", le.getHealth())
+                : "";
+            boolean inFov = isWithinFov(primary);
+            String fovTag = inFov ? "§aFOV" : "§cFOV";
+            t.append(Text.literal(String.format(" §7| Tgt §e%s §7%.1fm%s §7| %s",
+                abbreviate(primary.getName().getString(), 12), dist, hpStr, fovTag)));
+        } else {
+            t.append(Text.literal(" §7| §8No target"));
+        }
+
+        // 手持
+        ItemStack held = mc.player.getMainHandStack();
+        int heldSlot = mc.player.getInventory().getSelectedSlot() + 1;
+        String heldName = held.isEmpty() ? "§8Empty" : "§e" + abbreviate(held.getName().getString(), 12);
+        t.append(Text.literal(" §7| Hold " + heldName + "§7@" + heldSlot));
+
+        // 长矛加成
+        if (spearBonusActive) {
+            t.append(Text.literal(" §7| §dSP+"));
+        }
+
+        // 下落
+        // 下落
+        double fall = mc.player.fallDistance;
+        if (fall > 0.01) {
+            String fallTag = fallAttackExecuted ? "§cFALL" : "§eFALL";
+            t.append(Text.literal(String.format(" §7| %s%.1f", fallTag, fall)));
+        }
+
+        // 冷却
+        if (customDelay.get()) {
+            int max = Math.max(1, hitDelay.get());
+            String cdColor = hitTimer >= max ? "§a" : "§e";
+            t.append(Text.literal(" §7| CD " + cdColor + hitTimer + "§7/§f" + max));
+        } else {
+            float delay = 0.5f;
+            if (tpsSync.get()) delay /= (TickRate.INSTANCE.getTickRate() / 20);
+            float cd = mc.player.getAttackCooldownProgress(delay);
+            String cdColor = cd >= 1.0f ? "§a" : "§e";
+            t.append(Text.literal(String.format(" §7| CD %s%.2f", cdColor, cd)));
+        }
+
+        return t;
+    }
+
+    private static String abbreviate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
     }
 
     public enum AttackItems {

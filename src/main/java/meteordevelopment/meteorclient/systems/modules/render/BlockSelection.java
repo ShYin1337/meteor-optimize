@@ -77,6 +77,10 @@ public class BlockSelection extends Module {
         BlockPos bp = result.getBlockPos();
         Direction side = result.getSide();
 
+        // ---- 修复：mc.world 可能为 null（世界卸载/切换瞬间），提前退出 ----
+        if (mc.world == null) return;
+        // ----------------------------------------------------------------
+
         VoxelShape shape = mc.world.getBlockState(bp).getOutlineShape(mc.world, bp);
 
         if (shape.isEmpty()) return;

@@ -362,6 +362,12 @@ public class Nametags extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
+        // ★ 核心修复：判空 mc.world 和 mc.player，防止断线/切服时 NPE 崩溃
+        if (mc.world == null || mc.player == null) {
+            entityList.clear();
+            return;
+        }
+
         entityList.clear();
 
         boolean freecamNotActive = !Modules.get().isActive(Freecam.class);
@@ -388,6 +394,9 @@ public class Nametags extends Module {
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
+        // ★ 核心修复：渲染时同样判空，防止突发事件
+        if (mc.world == null || mc.player == null) return;
+
         int count = getRenderCount();
         boolean shadow = Config.get().customFont.get();
 
@@ -457,11 +466,16 @@ public class Nametags extends Module {
         Color nameColor;
 
         if (player == mc.player) {
-            name = Modules.get().get(NameProtect.class).getName(player.getName().getString());
+            String playerName = player.getName() != null ? player.getName().getString() : "Unknown";
+            name = Modules.get().get(NameProtect.class).getName(playerName);
             nameColor = this.nameColor.get();
         } else {
-            if (displayPrefix.get()) name = player.getDisplayName().getString();
-            else name = player.getName().getString();
+            // ★ 修复 IDEA 警告：判空 getDisplayName 和 getName
+            if (displayPrefix.get() && player.getDisplayName() != null) {
+                name = player.getDisplayName().getString();
+            } else {
+                name = player.getName() != null ? player.getName().getString() : "Unknown";
+            }
 
             // 优先敌人 -> 好友 -> 默认
             if (Enemies.get().isEnemy(player) && enemyColorEnable.get()) {

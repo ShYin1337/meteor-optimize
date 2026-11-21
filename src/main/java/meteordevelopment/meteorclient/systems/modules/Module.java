@@ -1,8 +1,3 @@
-/*
- * This file is part of the Meteor Client distribution (https://github.com/MeteorDevelopment/meteor-client).
- * Copyright (c) Meteor Development.
- */
-
 package meteordevelopment.meteorclient.systems.modules;
 
 import meteordevelopment.meteorclient.MeteorClient;
@@ -68,7 +63,6 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
                 return;
             }
         }
-
         this.addon = null;
     }
 
@@ -76,9 +70,7 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
         this(category, name, desc, new String[0]);
     }
 
-    public WWidget getWidget(GuiTheme theme) {
-        return null;
-    }
+    public WWidget getWidget(GuiTheme theme) { return null; }
 
     public void onActivate() {}
     public void onDeactivate() {}
@@ -87,36 +79,28 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
         if (!active) {
             active = true;
             Modules.get().addActive(this);
-
             settings.onActivated();
-
             if (runInMainMenu || Utils.canUpdate()) {
                 if (autoSubscribe) MeteorClient.EVENT_BUS.subscribe(this);
                 onActivate();
             }
-        }
-        else {
+        } else {
             if (runInMainMenu || Utils.canUpdate()) {
                 if (autoSubscribe) MeteorClient.EVENT_BUS.unsubscribe(this);
                 onDeactivate();
             }
-
             active = false;
             Modules.get().removeActive(this);
         }
     }
 
-    public void enable() {
-        if (!isActive()) toggle();
-    }
-
-    public void disable() {
-        if (isActive()) toggle();
-    }
+    public void enable() { if (!isActive()) toggle(); }
+    public void disable() { if (isActive()) toggle(); }
 
     public void sendToggledMsg() {
         if (Config.get().chatFeedback.get() && chatFeedback) {
             ChatUtils.forceNextPrefixClass(getClass());
+            // 原版逻辑，最终会在 ChatUtils 里流向 HUD
             ChatUtils.sendMsg(this.hashCode(), Formatting.GRAY, "Toggled (highlight)%s(default) %s(default).", title, isActive() ? Formatting.GREEN + "on" : Formatting.RED + "off");
         }
     }
@@ -141,19 +125,13 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
         ChatUtils.errorPrefix(title, message, args);
     }
 
-    public boolean isActive() {
-        return active;
-    }
-
-    public String getInfoString() {
-        return null;
-    }
+    public boolean isActive() { return active; }
+    public String getInfoString() { return null; }
 
     @Override
     public NbtCompound toTag() {
         if (!serialize) return null;
         NbtCompound tag = new NbtCompound();
-
         tag.putString("name", name);
         tag.put("keybind", keybind.toTag());
         tag.putBoolean("toggleOnKeyRelease", toggleOnBindRelease);
@@ -161,25 +139,19 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
         tag.putBoolean("favorite", favorite);
         tag.put("settings", settings.toTag());
         tag.putBoolean("active", active);
-
         return tag;
     }
 
     @Override
     public Module fromTag(NbtCompound tag) {
-        // General
         keybind.fromTag(tag.getCompoundOrEmpty("keybind"));
         toggleOnBindRelease = tag.getBoolean("toggleOnKeyRelease", false);
         chatFeedback = !tag.contains("chatFeedback") || tag.getBoolean("chatFeedback", false);
         favorite = tag.getBoolean("favorite", false);
-
-        // Settings
         NbtElement settingsTag = tag.get("settings");
         if (settingsTag instanceof NbtCompound) settings.fromTag((NbtCompound) settingsTag);
-
         boolean active = tag.getBoolean("active", false);
         if (active != isActive()) toggle();
-
         return this;
     }
 
@@ -192,12 +164,8 @@ public abstract class Module implements ISerializable<Module>, Comparable<Module
     }
 
     @Override
-    public int hashCode() {
-        return Objects.hash(name);
-    }
+    public int hashCode() { return Objects.hash(name); }
 
     @Override
-    public int compareTo(@NotNull Module o) {
-        return name.compareTo(o.name);
-    }
+    public int compareTo(@NotNull Module o) { return name.compareTo(o.name); }
 }
