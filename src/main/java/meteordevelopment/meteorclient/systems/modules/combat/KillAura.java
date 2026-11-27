@@ -42,15 +42,7 @@ public class KillAura extends Module {
     private final SettingGroup sgTiming    = settings.createGroup("Timing");
 
     private static final int MAX_TARGETS = 1;
-
-    // 长矛加成（Wiki 固定值）
-    private static final double SPEAR_RANGE_BONUS = 1.5;
-    private static final double SPEAR_STAB_HITBOX_EXPANSION = 0.125;
-
-    // 下落猛击高度阈值
-    private static final float FALL_SMASH_THRESHOLD = 1.5f;
-
-    // 设置项
+    // 设置
     private final Setting<AttackItems> attackWhenHolding = sgGeneral.add(new EnumSetting.Builder<AttackItems>()
         .name("attack-when-holding")
         .description("Only attacks when a specified item is in your hand.")
@@ -178,20 +170,14 @@ public class KillAura extends Module {
         .build()
     );
 
-    private final Setting<Boolean> customDelay = sgTiming.add(new BoolSetting.Builder()
-        .name("custom-delay")
-        .description("Use a custom attack delay instead of the vanilla cooldown.")
-        .defaultValue(false)
-        .build()
-    );
-
-    private final Setting<Integer> hitDelay = sgTiming.add(new IntSetting.Builder()
-        .name("hit-delay")
-        .description("Custom delay in ticks.")
-        .defaultValue(1)
-        .min(0)
-        .sliderMax(10)
-        .visible(customDelay::get)
+    // ★ 用武器蓄力百分比替代原来的自定义冷却
+    private final Setting<Double> attackCharge = sgTiming.add(new DoubleSetting.Builder()
+        .name("attack-charge")
+        .description("Weapon charge percentage required before attacking (1.0 = 100%).")
+        .defaultValue(1.0)
+        .min(0.1)
+        .max(1.0)
+        .sliderRange(0.1, 1.0)
         .build()
     );
 
@@ -209,7 +195,7 @@ public class KillAura extends Module {
     ));
 
     private final List<Entity> targets = new ArrayList<>();
-    private int switchTimer, hitTimer;
+    private int switchTimer;
     private boolean wasPathing = false;
     public boolean attacking, swapped;
     public static int previousSlot;
@@ -298,12 +284,12 @@ public class KillAura extends Module {
 
     private double getSpearRangeBonus() {
         if (!spearBonusActive) return 0;
-        return SPEAR_RANGE_BONUS;
+        return 1.5;
     }
 
     private double getHitboxExpansion() {
         if (!spearBonusActive) return 0;
-        return SPEAR_STAB_HITBOX_EXPANSION;
+        return 0.125;
     }
 
     private Box getAttackBox(Entity entity) {
@@ -359,7 +345,7 @@ public class KillAura extends Module {
         }
 
         // ---- 下落超过 1.5 格时自动切换到长矛 ----
-        if (mc.player.fallDistance > FALL_SMASH_THRESHOLD && !isHoldingSpear()) {
+        if (mc.player.fallDistance > 3 && !isHoldingSpear()) {
             int spearSlot = findSpearInHotbar();
             if (spearSlot != -1) {
                 mc.player.getInventory().setSelectedSlot(spearSlot);
@@ -457,17 +443,10 @@ public class KillAura extends Module {
             return false;
         }
 
-        float delay = customDelay.get() ? hitDelay.get() : 0.5f;
+        float delay = 0.5f;
         if (tpsSync.get()) delay /= (TickRate.INSTANCE.getTickRate() / 20);
 
-        if (customDelay.get()) {
-            if (hitTimer < delay) {
-                hitTimer++;
-                return false;
-            }
-            return true;
-        }
-        return mc.player.getAttackCooldownProgress(delay) >= 1;
+        return mc.player.getAttackCooldownProgress(delay) >= attackCharge.get();
     }
 
     private void performAttacks() {
@@ -536,14 +515,13 @@ public class KillAura extends Module {
             && !mc.player.isClimbing()
             && !mc.player.isInFluid()
             && !mc.player.isRiding()
-            && mc.player.fallDistance <= 0.0F) {
+            && mc.player.fallDistance <= 0.1F) {
             boolean forceAttack = mc.player.isOnGround() || risingTicks > 10;
             if (!forceAttack) return;
         }
 
         mc.interactionManager.attackEntity(mc.player, target);
         mc.player.swingHand(Hand.MAIN_HAND);
-        hitTimer = 0;
     }
 
     private boolean isHoldingSpear() {
@@ -668,25 +646,19 @@ public class KillAura extends Module {
         }
 
         // 下落
-        // 下落
         double fall = mc.player.fallDistance;
         if (fall > 0.01) {
             String fallTag = fallAttackExecuted ? "§cFALL" : "§eFALL";
             t.append(Text.literal(String.format(" §7| %s%.1f", fallTag, fall)));
         }
 
-        // 冷却
-        if (customDelay.get()) {
-            int max = Math.max(1, hitDelay.get());
-            String cdColor = hitTimer >= max ? "§a" : "§e";
-            t.append(Text.literal(" §7| CD " + cdColor + hitTimer + "§7/§f" + max));
-        } else {
-            float delay = 0.5f;
-            if (tpsSync.get()) delay /= (TickRate.INSTANCE.getTickRate() / 20);
-            float cd = mc.player.getAttackCooldownProgress(delay);
-            String cdColor = cd >= 1.0f ? "§a" : "§e";
-            t.append(Text.literal(String.format(" §7| CD %s%.2f", cdColor, cd)));
-        }
+        // 冷却（蓄力百分比）
+        float delay = 0.5f;
+        if (tpsSync.get()) delay /= (TickRate.INSTANCE.getTickRate() / 20);
+        float cd = mc.player.getAttackCooldownProgress(delay);
+        boolean ready = cd >= attackCharge.get();
+        String cdColor = ready ? "§a" : "§e";
+        t.append(Text.literal(String.format(" §7| CD %s%.0f%%", cdColor, cd * 100f)));
 
         return t;
     }

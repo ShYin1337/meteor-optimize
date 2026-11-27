@@ -33,16 +33,11 @@ import net.minecraft.registry.tag.EntityTypeTags;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
 import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.Vec3d;
 
 import java.util.concurrent.TimeUnit;
 
 public class AttributeSwap extends Module {
-    private static final double SPEAR_MIN_DIST = 3.0;
-    private static final double SPEAR_MAX_DIST = 4.5;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgSwappingOptions = settings.createGroup("Swapping Options");
@@ -363,7 +358,7 @@ public class AttributeSwap extends Module {
         if (mode.get() != Mode.Smart || !spearSwapping.get() || !spearHitbox.get()) return -1;
 
         double dist = mc.player.distanceTo(target);
-        if (dist <= SPEAR_MIN_DIST || dist > SPEAR_MAX_DIST) return -1;
+        if (dist <= 3.0 || dist > 4.5) return -1;
 
         return getSmartSpearSlot(false);
     }

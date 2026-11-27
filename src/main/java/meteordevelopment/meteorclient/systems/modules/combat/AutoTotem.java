@@ -577,7 +577,7 @@ public class AutoTotem extends Module {
             }
 
             // ---- 威胁判断 ----
-            if (yVelocity >= 0) continue;               // 必须正在下落
+            if (!player.isOnGround()) continue;
             if (approach < minDelta) continue;          // 必须持续靠近
             if (projection > 0 && distToRaySq <= threatRadiusSq) {
                 threatDetected = true;

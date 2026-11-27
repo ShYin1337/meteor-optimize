@@ -229,21 +229,27 @@ public class ChatMentionNotifier extends Module {
         String raw = msg.getString();
         if (raw.isEmpty()) return;
 
-        // 0) Filter
-        if (filterEnabled.get() && matchesAny(raw, compiledFilter())) {
-            if (debug.get()) ChatUtils.info("[DBG] filtered: " + raw);
-            return;
-        }
+        // 移除这里的全局过滤代码
+        // if (filterEnabled.get() && matchesAny(raw, compiledFilter())) {
+        //     if (debug.get()) ChatUtils.info("[DBG] filtered: " + raw);
+        //     return;
+        // }
 
         String selfName = mc.getSession().getUsername();
         if (selfName == null || selfName.isEmpty()) return;
 
         // 1) Private message
         if (pmEnabled.get() && isPrivateMessage(msg, raw)) {
+            // 在这里添加私信过滤
+            if (filterEnabled.get() && matchesAny(raw, compiledFilter())) {
+                if (debug.get()) ChatUtils.info("[DBG] pm filtered: " + raw);
+                return;
+            }
+
             SoundEvent s = pmSound.get();
             if (s != null) MeteorClient.playSound(s, pmVolume.get().floatValue());
 
-            String sender = extractSender(msg, raw);   // ← 传 raw
+            String sender = extractSender(msg, raw);
             ChatUtils.sendNotification(Text.literal("[!] PM from ").formatted(Formatting.GRAY)
                 .append(Text.literal(sender).formatted(Formatting.YELLOW)));
             return;
@@ -270,6 +276,7 @@ public class ChatMentionNotifier extends Module {
                 .append(Text.literal(sender).formatted(Formatting.YELLOW)));
         }
     }
+
 
     // ==================== Detection ====================
 
