@@ -113,7 +113,7 @@ public class KillAura extends Module {
     private final Setting<Boolean> ignoreWallsOnLook = sgGeneral.add(new BoolSetting.Builder()
         .name("ignore-walls")
         .description("Should we check the blocks obstruction between the entities you're looking at?")
-        .defaultValue(false)
+        .defaultValue(true)
         .visible(onlyOnLook::get)
         .build()
     );
@@ -121,7 +121,7 @@ public class KillAura extends Module {
     private final Setting<Boolean> onlyOnFall = sgGeneral.add(new BoolSetting.Builder()
         .name("rotate while falling")
         .description("Do we only rotate when the fall height exceeds 1.5?")
-        .defaultValue(false)
+        .defaultValue(true)
         .visible(() -> rotation.get() == RotationMode.Vanilla)
         .build()
     );

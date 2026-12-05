@@ -179,8 +179,8 @@ public class AutoTotem extends Module {
         .name("afk-timeout-ms")
         .description("Time in milliseconds without moving to be considered AFK.")
         .defaultValue(3000)
-        .min(1000)
-        .sliderRange(1000, 10000)
+        .min(0)
+        .sliderRange(0, 10000)
         .visible(afkProtection::get)
         .build()
     );
@@ -531,7 +531,7 @@ public class AutoTotem extends Module {
             StealthNotificationHud.clearDebugText(DEBUG_KEY);
         }
 
-        if (threatDetected && threatPlayer != null) {
+        if (threatDetected) {
             long now = System.currentTimeMillis();
             if (now - lastMaceAlertTime > 1500) {
                 lastMaceAlertTime = now;
