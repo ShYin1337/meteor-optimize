@@ -7,6 +7,7 @@ package meteordevelopment.meteorclient.systems.modules.movement;
 
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.mixin.EntityBucketItemAccessor;
 import meteordevelopment.meteorclient.mixin.PlayerMoveC2SPacketAccessor;
 import meteordevelopment.meteorclient.mixininterface.IPlayerMoveC2SPacket;
 import meteordevelopment.meteorclient.pathing.PathManagers;
@@ -22,15 +23,20 @@ import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.block.Blocks;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
+import net.minecraft.fluid.FluidState;
+import net.minecraft.fluid.Fluids;
 import net.minecraft.item.*;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
+import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
@@ -88,6 +94,22 @@ public class NoFall extends Module {
         .build()
     );
 
+    private final Setting<Boolean> hayBale = sgGeneral.add(new BoolSetting.Builder()
+        .name("hay-bale")
+        .description("Use a hay bale as a fallback to break your fall (no retrieval).")
+        .visible(() -> mode.get() == Mode.Vanilla)
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> cobweb = sgGeneral.add(new BoolSetting.Builder()
+        .name("cobweb")
+        .description("Use a cobweb as a fallback to break your fall (no retrieval).")
+        .visible(() -> mode.get() == Mode.Vanilla)
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> pauseOnMace = sgGeneral.add(new BoolSetting.Builder()
         .name("pause-on-mace")
         .visible(() -> mode.get() == Mode.Packet)
@@ -112,12 +134,23 @@ public class NoFall extends Module {
         DONE
     }
 
+    private enum MLGType {
+        WATER_BUCKET,
+        ENTITY_BUCKET,
+        BLOCK,
+        PASSIVE
+    }
+
     private VanillaState vanillaState = VanillaState.IDLE;
     private float vanillaOriginalYaw;
     private float vanillaOriginalPitch;
     private int vanillaPrevSlot = -1;
     private BlockPos vanillaTargetPos;
     private boolean aimingReady;
+
+    private MLGType mlgType = MLGType.WATER_BUCKET;
+    private Item mlgItem = Items.WATER_BUCKET;
+    private int mlgSlot = -1;
 
     private static final double AIM_DISTANCE = 8.0;
     private static final double CLICK_DISTANCE = 4.5;
@@ -145,6 +178,9 @@ public class NoFall extends Module {
         vanillaTargetPos = null;
         aimingReady = false;
         vanillaPrevSlot = -1;
+        mlgType = MLGType.WATER_BUCKET;
+        mlgItem = Items.WATER_BUCKET;
+        mlgSlot = -1;
 
         StealthNotificationHud.clearDebugText(DEBUG_KEY);
         wasDebugOn = false;
@@ -232,6 +268,7 @@ public class NoFall extends Module {
                 vanillaTargetPos = null;
                 aimingReady = false;
                 vanillaPrevSlot = -1;
+                mlgSlot = -1;
             }
             return;
         }
@@ -269,13 +306,8 @@ public class NoFall extends Module {
                 return;
             }
 
-            FindItemResult waterBucket = InvUtils.findInHotbar(Items.WATER_BUCKET);
-            if (!waterBucket.found()) {
-                debugVanillaNote = "no water bucket";
-                return;
-            }
-            if (waterBucket.slot() < 0 || waterBucket.slot() > 8) {
-                debugVanillaNote = "bad bucket slot " + waterBucket.slot();
+            if (!findMLGItem()) {
+                debugVanillaNote = "no fall-break item";
                 return;
             }
 
@@ -284,7 +316,7 @@ public class NoFall extends Module {
             vanillaPrevSlot = mc.player.getInventory().getSelectedSlot();
             vanillaTargetPos = hit.getBlockPos().up();
 
-            safeSetSelectedSlot(waterBucket.slot());
+            safeSetSelectedSlot(mlgSlot);
 
             aimingReady = false;
             Aim.rotate(
@@ -294,7 +326,7 @@ public class NoFall extends Module {
                 () -> aimingReady = true
             );
 
-            debugVanillaNote = "IDLE -> AIMING";
+            debugVanillaNote = "IDLE -> AIMING (" + mlgType.name() + ")";
             vanillaState = VanillaState.AIMING;
         }
 
@@ -310,6 +342,7 @@ public class NoFall extends Module {
                 vanillaTargetPos = null;
                 aimingReady = false;
                 vanillaPrevSlot = -1;
+                mlgSlot = -1;
                 return;
             }
 
@@ -348,7 +381,9 @@ public class NoFall extends Module {
             for (int dy = -2; dy <= 2; dy++) {
                 for (int dz = -WATER_SEARCH_RADIUS; dz <= WATER_SEARCH_RADIUS; dz++) {
                     BlockPos pos = playerPos.add(dx, dy, dz);
-                    if (mc.world.getBlockState(pos).getBlock() == Blocks.WATER) {
+                    FluidState fluidState = mc.world.getBlockState(pos).getFluidState();
+                    // 静水源（含水方块也视为收水源）
+                    if (fluidState.getFluid() == Fluids.WATER) {
                         double dist = playerVec.squaredDistanceTo(Vec3d.ofCenter(pos));
                         if (dist < nearestDist) {
                             nearestDist = dist;
@@ -364,19 +399,40 @@ public class NoFall extends Module {
     private void attemptRetrieve(long duration) {
         if (mc.player == null || mc.world == null || mc.options == null) return;
 
+        switch (mlgType) {
+            case WATER_BUCKET -> attemptRetrieveWater(duration);
+            case ENTITY_BUCKET -> attemptRetrieveEntity(duration);
+            case BLOCK -> attemptRetrieveBlock(duration);
+            case PASSIVE -> finishRetrieve(duration, "EXECUTING -> DONE (no retrieval)");
+        }
+    }
+
+    private void finishRetrieve(long duration, String note) {
+        if (mc.player == null) return;
+
+        if (swapBack.get() && vanillaPrevSlot >= 0
+            && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
+            safeSetSelectedSlot(vanillaPrevSlot);
+        }
+        Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch, rotationSpeed.get(), false, duration, null);
+
+        debugVanillaNote = note;
+        vanillaState = VanillaState.DONE;
+        vanillaTargetPos = null;
+        aimingReady = false;
+        vanillaPrevSlot = -1;
+        mlgSlot = -1;
+
+        if (disabled.get() && isActive()) {
+            toggle();
+        }
+    }
+
+    private void attemptRetrieveWater(long duration) {
         BlockPos currentWater = findNearestWater();
 
         if (currentWater == null) {
-            if (swapBack.get() && vanillaPrevSlot >= 0
-                && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                safeSetSelectedSlot(vanillaPrevSlot);
-            }
-            Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch, rotationSpeed.get(), false, duration, null);
-            debugVanillaNote = "EXECUTING -> DONE (no water found)";
-            vanillaState = VanillaState.DONE;
-            vanillaTargetPos = null;
-            aimingReady = false;
-            vanillaPrevSlot = -1;
+            finishRetrieve(duration, "EXECUTING -> DONE (no water found)");
             return;
         }
 
@@ -392,28 +448,129 @@ public class NoFall extends Module {
                     try { Thread.sleep(50); } catch (InterruptedException ignored) {}
                     mc.execute(() -> {
                         if (mc.player == null) return;
-
                         mc.options.useKey.setPressed(false);
-
-                        if (swapBack.get() && vanillaPrevSlot >= 0
-                            && vanillaPrevSlot != mc.player.getInventory().getSelectedSlot()) {
-                            safeSetSelectedSlot(vanillaPrevSlot);
-                        }
-                        Aim.rotate(vanillaOriginalYaw, vanillaOriginalPitch,
-                            rotationSpeed.get(), false, duration, null);
-                        debugVanillaNote = "EXECUTING -> DONE";
-                        vanillaState = VanillaState.DONE;
-                        vanillaTargetPos = null;
-                        aimingReady = false;
-                        vanillaPrevSlot = -1;
+                        finishRetrieve(duration, "EXECUTING -> DONE");
                     });
                 }).start();
-
-                if (disabled.get() && isActive()) {
-                    toggle();
-                }
             }
         );
+    }
+
+    private void attemptRetrieveEntity(long duration) {
+        Entity entity = findBucketEntity();
+
+        if (entity == null) {
+            finishRetrieve(duration, "EXECUTING -> DONE (no entity found)");
+            return;
+        }
+
+        // 生物桶放置后已变为空桶，瞄准生物右键即可装回
+        Aim.rotate(
+            Rotations.getYaw(entity),
+            Rotations.getPitch(entity),
+            80, false, duration,
+            () -> {
+                if (mc.player == null) return;
+
+                mc.options.useKey.setPressed(true);
+                new Thread(() -> {
+                    try { Thread.sleep(50); } catch (InterruptedException ignored) {}
+                    mc.execute(() -> {
+                        if (mc.player == null) return;
+                        mc.options.useKey.setPressed(false);
+                        finishRetrieve(duration, "EXECUTING -> DONE (entity)");
+                    });
+                }).start();
+            }
+        );
+    }
+
+    private void attemptRetrieveBlock(long duration) {
+        BlockPos blockPos = vanillaTargetPos;
+
+        if (blockPos == null) {
+            finishRetrieve(duration, "EXECUTING -> DONE (no block pos)");
+            return;
+        }
+
+        // 瞄准方块后左键破坏（粘液块/蜂蜜块硬度 0，可秒破坏）
+        Aim.rotate(
+            Rotations.getYaw(blockPos),
+            Rotations.getPitch(blockPos),
+            80, false, duration,
+            () -> {
+                if (mc.player == null || mc.interactionManager == null) return;
+
+                mc.interactionManager.attackBlock(blockPos, Direction.UP);
+                mc.player.swingHand(Hand.MAIN_HAND);
+                finishRetrieve(duration, "EXECUTING -> DONE (block broken)");
+            }
+        );
+    }
+
+    private Entity findBucketEntity() {
+        if (mc.player == null || mc.world == null) return null;
+        if (!(mlgItem instanceof EntityBucketItem bucketItem)) return null;
+
+        EntityType<?> type = ((EntityBucketItemAccessor) bucketItem).meteor$getEntityType();
+        if (type == null) return null;
+
+        Vec3d center = vanillaTargetPos != null ? Vec3d.ofCenter(vanillaTargetPos) : mc.player.getEntityPos();
+        Entity nearest = null;
+        double nearestDist = Double.MAX_VALUE;
+
+        for (Entity entity : mc.world.getEntities()) {
+            if (entity.getType() != type || !entity.isAlive()) continue;
+            double dist = entity.getEntityPos().squaredDistanceTo(center);
+            if (dist < nearestDist) {
+                nearestDist = dist;
+                nearest = entity;
+            }
+        }
+
+        return nearest;
+    }
+
+    private boolean findMLGItem() {
+        if (mc.player == null) return false;
+
+        // 1. 水桶（最优先）
+        if (acceptMLG(InvUtils.findInHotbar(Items.WATER_BUCKET), MLGType.WATER_BUCKET, Items.WATER_BUCKET)) return true;
+
+        // 2. 生物桶
+        FindItemResult entityBucket = InvUtils.findInHotbar(stack -> stack.getItem() instanceof EntityBucketItem);
+        if (entityBucket.found() && isHotbarSlot(entityBucket.slot())) {
+            mlgType = MLGType.ENTITY_BUCKET;
+            mlgItem = mc.player.getInventory().getStack(entityBucket.slot()).getItem();
+            mlgSlot = entityBucket.slot();
+            return true;
+        }
+
+        // 3. 粘液块
+        if (acceptMLG(InvUtils.findInHotbar(Items.SLIME_BLOCK), MLGType.BLOCK, Items.SLIME_BLOCK)) return true;
+
+        // 4. 蜂蜜块
+        if (acceptMLG(InvUtils.findInHotbar(Items.HONEY_BLOCK), MLGType.BLOCK, Items.HONEY_BLOCK)) return true;
+
+        // 5. 干草块（可选，不收回）
+        if (hayBale.get() && acceptMLG(InvUtils.findInHotbar(Items.HAY_BLOCK), MLGType.PASSIVE, Items.HAY_BLOCK)) return true;
+
+        // 6. 蜘蛛网（可选，不收回）
+        if (cobweb.get() && acceptMLG(InvUtils.findInHotbar(Items.COBWEB), MLGType.PASSIVE, Items.COBWEB)) return true;
+
+        return false;
+    }
+
+    private boolean isHotbarSlot(int slot) {
+        return slot >= 0 && slot <= 8;
+    }
+
+    private boolean acceptMLG(FindItemResult result, MLGType type, Item item) {
+        if (!result.found() || !isHotbarSlot(result.slot())) return false;
+        mlgType = type;
+        mlgItem = item;
+        mlgSlot = result.slot();
+        return true;
     }
 
     // ================================================================

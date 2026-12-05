@@ -12,6 +12,7 @@ import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.*;
@@ -33,6 +34,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.GameMode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -42,7 +44,7 @@ public class KillAura extends Module {
     private final SettingGroup sgTiming    = settings.createGroup("Timing");
 
     private static final int MAX_TARGETS = 1;
-    // 设置
+
     private final Setting<AttackItems> attackWhenHolding = sgGeneral.add(new EnumSetting.Builder<AttackItems>()
         .name("attack-when-holding")
         .description("Only attacks when a specified item is in your hand.")
@@ -68,10 +70,11 @@ public class KillAura extends Module {
 
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
         .name("attack-range")
-        .description("Attack range (we think you shouldn't set this to 3.000, as it can cause GrimAC to report reach when turning too fast)")
+        .description("Attack range. (Click mode uses vanilla 3.0)")
         .defaultValue(2.97)
         .min(0)
         .sliderMax(3)
+        .visible(this::isRangeVisible)
         .build()
     );
 
@@ -123,17 +126,16 @@ public class KillAura extends Module {
         .build()
     );
 
-    // ★ 调试开关
     private final Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
         .name("debug")
-        .description("Show KillAura status on the notification HUD (one persistent line below all notifications).")
+        .description("Show KillAura status on the notification HUD.")
         .defaultValue(false)
         .build()
     );
 
     private final Setting<Double> fov = sgTargeting.add(new DoubleSetting.Builder()
         .name("fov")
-        .description("Rotation FOV. Only rotate when target is within yaw/pitch FOV.")
+        .description("Rotation FOV.")
         .defaultValue(90)
         .min(0)
         .max(180)
@@ -143,7 +145,7 @@ public class KillAura extends Module {
 
     private final Setting<Boolean> ignoreInvisible = sgTargeting.add(new BoolSetting.Builder()
         .name("ignore-invisible")
-        .description("Does not attack invisible entities (e.g., players under invisibility potion effect).")
+        .description("Does not attack invisible entities.")
         .defaultValue(true)
         .build()
     );
@@ -170,11 +172,10 @@ public class KillAura extends Module {
         .build()
     );
 
-    // ★ 用武器蓄力百分比替代原来的自定义冷却
     private final Setting<Double> attackCharge = sgTiming.add(new DoubleSetting.Builder()
         .name("attack-charge")
         .description("Weapon charge percentage required before attacking (1.0 = 100%).")
-        .defaultValue(1.0)
+        .defaultValue(0.8)
         .min(0.1)
         .max(1.0)
         .sliderRange(0.1, 1.0)
@@ -185,6 +186,23 @@ public class KillAura extends Module {
         .name("prefer-criticals")
         .description("Should we delay this attack when the Y coordinate rises?")
         .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Double> minSprintCancelDistance = sgTiming.add(new DoubleSetting.Builder()
+        .name("min-sprint-cancel-distance")
+        .description("Weapon charge percentage required before attacking (1.0 = 100%).")
+        .defaultValue(0.0)
+        .min(0.0)
+        .max(1.5)
+        .sliderRange(0.0, 1.5)
+        .build()
+    );
+
+    private final Setting<AttackMode> attackMode = sgGeneral.add(new EnumSetting.Builder<AttackMode>()
+        .name("attack-mode")
+        .description("How attacks are delivered. Packet sends the attack packet directly; Click simulates a real left click on the crosshair (more legit).")
+        .defaultValue(AttackMode.Packet)
         .build()
     );
 
@@ -202,23 +220,32 @@ public class KillAura extends Module {
 
     private int risingTicks = 0;
 
-    // 下落攻击状态追踪
     private boolean fallAttackExecuted = false;
     private boolean fallAttackShieldDouble = false;
 
-    // 长矛状态追踪：只有主手连续持有长矛 1 tick 以上，长矛加成才会生效
     private boolean heldSpearLastTick = false;
     private boolean spearBonusActive = false;
 
-    // 追踪每个数字键上一 tick 是否处于按下状态
     private final boolean[] hotbarKeyLastState = new boolean[9];
 
-    // ---- Debug HUD ----
+    private boolean suppressingInput = false;
+    private final boolean[] suppressedKeyStates = new boolean[5];
+
+    private Entity pendingAttackTarget = null;
+
     private static final String DEBUG_KEY = "kill-aura";
     private boolean wasDebugOn = false;
 
     public KillAura() {
         super(Categories.Combat, "kill-aura", "Attacks specified entities around you.");
+    }
+
+    /**
+     * 供 range 的 visible() 使用。用方法引用而非 lambda，
+     * 规避 JLS 8.3.3 的"前向引用"编译错误。
+     */
+    private boolean isRangeVisible() {
+        return attackMode != null && attackMode.get() != AttackMode.Click;
     }
 
     @Override
@@ -232,6 +259,10 @@ public class KillAura extends Module {
         spearBonusActive = false;
         for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
 
+        suppressingInput = false;
+        Arrays.fill(suppressedKeyStates, false);
+        pendingAttackTarget = null;
+
         StealthNotificationHud.clearDebugText(DEBUG_KEY);
         wasDebugOn = false;
     }
@@ -241,6 +272,9 @@ public class KillAura extends Module {
         Aim.stopLooking();
         stopAttacking();
         targets.clear();
+
+        restoreSuppressedInput();
+        pendingAttackTarget = null;
 
         if (mc.options != null) {
             for (int i = 0; i < 9; i++) {
@@ -257,23 +291,16 @@ public class KillAura extends Module {
         wasDebugOn = false;
     }
 
-    // ---- 统一的实体过滤方法 ----
     private boolean isValidTarget(Entity entity) {
         if (mc.player == null || mc.getCameraEntity() == null) return false;
-
         if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) return false;
-
         if ((entity instanceof LivingEntity living && living.isDead()) || !entity.isAlive()) return false;
-
         if (entity instanceof PlayerEntity player && !Friends.get().shouldAttack(player)) return false;
-
         if (!entities.get().contains(entity.getType())) return false;
-
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
 
-        // 距离检查（含长矛加成 + 碰撞箱膨胀）
         Box hitbox = getAttackBox(entity);
-        double effectiveRange = range.get() + getSpearRangeBonus();
+        double effectiveRange = getEffectiveRange(); // 已包含长矛加成
         return PlayerUtils.isWithin(
             MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
             MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
@@ -282,14 +309,17 @@ public class KillAura extends Module {
         );
     }
 
-    private double getSpearRangeBonus() {
-        if (!spearBonusActive) return 0;
-        return 1.5;
-    }
+    private double getSpearRangeBonus() { return spearBonusActive ? 1.5 : 0; }
+    private double getHitboxExpansion() { return spearBonusActive ? 0.125 : 0; }
 
-    private double getHitboxExpansion() {
-        if (!spearBonusActive) return 0;
-        return 0.125;
+    /**
+     * 有效攻击范围（已包含长矛加成）。
+     * - Packet 模式：使用 range 设置值 + 长矛加成
+     * - Click 模式：使用原版交互距离 3.0 + 长矛加成
+     */
+    private double getEffectiveRange() {
+        double base = attackMode.get() == AttackMode.Click ? 3.0 : range.get();
+        return base + getSpearRangeBonus();
     }
 
     private Box getAttackBox(Entity entity) {
@@ -309,13 +339,14 @@ public class KillAura extends Module {
 
     private void tickInternal() {
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.options == null) {
+            if (pendingAttackTarget != null) {
+                pendingAttackTarget = null;
+                restoreSuppressedInput();
+            }
             return;
         }
 
-        // 在 tick 开始时计算长矛加成是否生效
-        spearBonusActive = heldSpearLastTick && isHoldingSpear();
-
-        // ---- 追踪上升持续时间与下落状态 ----
+        // ---- 1. 更新 risingTicks 与下落状态 ----
         if (mc.player.fallDistance > 0) {
             risingTicks = 0;
         } else if (!mc.player.isOnGround()) {
@@ -324,27 +355,47 @@ public class KillAura extends Module {
             risingTicks = 0;
         }
 
-        // ---- 重置下落攻击状态 ----
         if (mc.player.fallDistance <= 0.0F || mc.player.isOnGround()) {
             fallAttackExecuted = false;
             fallAttackShieldDouble = false;
         }
 
-        // ---- 数字键：只在“按下瞬间”切换一次；长按不重复 ----
+        // ---- 2. 长矛加成 ----
+        spearBonusActive = heldSpearLastTick && isHoldingSpear();
+
+        // ---- 3. 处理挂起攻击（仅由"中下落窗口"产生） ----
+        if (pendingAttackTarget != null) {
+            Entity target = pendingAttackTarget;
+            pendingAttackTarget = null;
+
+            if (target.isAlive() && !target.isRemoved() && canAttackNow()) {
+                // 停疾跑已在上一 tick 发出，服务端已收到 STOP_SPRINTING
+                mc.player.setSprinting(false);
+                performAttack(target);
+            } else {
+                // 暴击窗口错过，丢弃，让主循环重新尝试
+                fallAttackExecuted = false;
+                fallAttackShieldDouble = false;
+            }
+        }
+
+        // ---- 4. 恢复输入 ----
+        if (suppressingInput) {
+            restoreSuppressedInput();
+        }
+
+        // ---- 5. 数字键 ----
         for (int i = 0; i < 9; i++) {
             KeyBinding key = mc.options.hotbarKeys[i];
             boolean pressedNow = key.isPressed();
-
             if (pressedNow && !hotbarKeyLastState[i]) {
                 mc.player.getInventory().setSelectedSlot(i);
             }
-
             hotbarKeyLastState[i] = pressedNow;
-
             key.setPressed(false);
         }
 
-        // ---- 下落超过 1.5 格时自动切换到长矛 ----
+        // ---- 6. 下落 > 3 格自动切长矛 ----
         if (mc.player.fallDistance > 3 && !isHoldingSpear()) {
             int spearSlot = findSpearInHotbar();
             if (spearSlot != -1) {
@@ -352,7 +403,7 @@ public class KillAura extends Module {
             }
         }
 
-        // ---- 原有 KillAura 逻辑 ----
+        // ---- 7. 主逻辑 ----
         if (!isValidGameState()) {
             stopAttacking();
         } else {
@@ -377,7 +428,6 @@ public class KillAura extends Module {
             }
         }
 
-        // 在 tick 末尾更新持有状态，供下一 tick 使用
         heldSpearLastTick = isHoldingSpear();
     }
 
@@ -391,7 +441,6 @@ public class KillAura extends Module {
     private void performAutoSwitch() {
         if (mc.player == null) return;
         if (!autoSwitch.get()) return;
-
         FindItemResult weaponResult = new FindItemResult(mc.player.getInventory().getSelectedSlot(), -1);
         if (attackWhenHolding.get() == AttackItems.Weapons) {
             weaponResult = InvUtils.find(this::acceptableWeapon, 0, 8);
@@ -473,7 +522,8 @@ public class KillAura extends Module {
         if (mc.player == null) return null;
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
-        Vec3d end = start.add(look.multiply(3.0 + getSpearRangeBonus()));
+        // 使用统一的有效范围（含长矛加成，且 Click / Packet 各自正确）
+        Vec3d end = start.add(look.multiply(getEffectiveRange()));
         Entity best = null;
         double bestDistSq = Double.MAX_VALUE;
 
@@ -490,38 +540,112 @@ public class KillAura extends Module {
         return best;
     }
 
+    private boolean canAttackNow() {
+        if (mc.player == null) return false;
+        if (!preferCriticals.get()) return true;
+        if (mc.player.isClimbing() || mc.player.isInFluid() || mc.player.isRiding()) return true;
+        if (mc.player.fallDistance > 0.0F) return true;
+        return mc.player.isOnGround() || risingTicks > 10;
+    }
+
+    // ★ 是否处于"需要停疾跑的中下落窗口"——只有这个区间才走两阶段
+    private boolean needSprintCancel() {
+        if (mc.player == null) return false;
+        double fd = mc.player.fallDistance;
+        double min = minSprintCancelDistance.get();
+        return fd >= min && fd < 1.5f;
+    }
+
     private void attack(Entity target) {
         if (mc.player == null || mc.interactionManager == null) return;
 
+        // ---- 下落攻击状态处理（仅 fallDistance > 1.5 时） ----
         boolean isFalling = mc.player.fallDistance > 1.5f;
-
         if (isFalling) {
             if (!fallAttackExecuted) {
                 boolean targetBlocking = target instanceof LivingEntity living && living.isBlocking();
-                if (targetBlocking) {
-                    fallAttackShieldDouble = true;
-                }
+                if (targetBlocking) fallAttackShieldDouble = true;
                 fallAttackExecuted = true;
             } else {
-                if (fallAttackShieldDouble) {
-                    fallAttackShieldDouble = false;
-                } else {
-                    return;
-                }
+                if (fallAttackShieldDouble) fallAttackShieldDouble = false;
+                else return;
             }
         }
 
-        if (preferCriticals.get()
-            && !mc.player.isClimbing()
-            && !mc.player.isInFluid()
-            && !mc.player.isRiding()
-            && mc.player.fallDistance <= 0.1F) {
-            boolean forceAttack = mc.player.isOnGround() || risingTicks > 10;
-            if (!forceAttack) return;
+        // ---- 暴击窗口检查 ----
+        if (!canAttackNow()) return;
+
+        // ★ 仅"中下落窗口"走两阶段（停疾跑）
+        if (needSprintCancel()) {
+            if (!suppressingInput) {
+                suppressInputForOneTick();
+                pendingAttackTarget = target;
+                return;
+            }
+            mc.player.setSprinting(false);
+        }
+        // 微下落（0 < fd < 阈值）、平地（fd == 0）、大下落（fd >= 1.5）→ 直接攻击
+        // 微下落直接攻击能抓住顶头+NoJumpDelay 时 0~0.2 的 1 tick 暴击窗口
+
+        performAttack(target);
+    }
+
+    private void performAttack(Entity target) {
+        if (mc.player == null) return;
+
+        if (attackMode.get() == AttackMode.Click) {
+            // 模拟真实左键点击：Utils.leftClick() 会处理原版攻击冷却，保证连续每 tick 点击不会过慢
+            // 注意：原版左键攻击距离由原版交互距离决定，模块只负责目标筛选（已含长矛加成）
+            Utils.leftClick();
+            return;
         }
 
-        mc.interactionManager.attackEntity(mc.player, target);
+        // 发包攻击：直接发送攻击包（原有行为）
+        if (mc.interactionManager != null) {
+            mc.interactionManager.attackEntity(mc.player, target);
+        }
         mc.player.swingHand(Hand.MAIN_HAND);
+    }
+
+    // ================================================================
+    //  攻击前输入屏蔽 / 停疾跑
+    // ================================================================
+
+    private KeyBinding[] getMovementKeys() {
+        if (mc.options == null) return new KeyBinding[0];
+        return new KeyBinding[] {
+            mc.options.forwardKey,
+            mc.options.backKey,
+            mc.options.leftKey,
+            mc.options.rightKey,
+        };
+    }
+
+    private void suppressInputForOneTick() {
+        if (mc.options == null || mc.player == null) return;
+        KeyBinding[] keys = getMovementKeys();
+        if (keys.length != suppressedKeyStates.length) return;
+
+        for (int i = 0; i < keys.length; i++) {
+            suppressedKeyStates[i] = keys[i].isPressed();
+            if (suppressedKeyStates[i]) keys[i].setPressed(false);
+        }
+        mc.player.setSprinting(false);
+        suppressingInput = true;
+    }
+
+    private void restoreSuppressedInput() {
+        if (mc.options == null) { suppressingInput = false; return; }
+        KeyBinding[] keys = getMovementKeys();
+        if (keys.length == suppressedKeyStates.length) {
+            for (int i = 0; i < keys.length; i++) {
+                if (suppressedKeyStates[i]) {
+                    keys[i].setPressed(true);
+                    suppressedKeyStates[i] = false;
+                }
+            }
+        }
+        suppressingInput = false;
     }
 
     private boolean isHoldingSpear() {
@@ -533,9 +657,7 @@ public class KillAura extends Module {
         if (mc.player == null) return -1;
         for (int i = 0; i < 9; i++) {
             ItemStack stack = mc.player.getInventory().getStack(i);
-            if (stack.isIn(ItemTags.SPEARS)) {
-                return i;
-            }
+            if (stack.isIn(ItemTags.SPEARS)) return i;
         }
         return -1;
     }
@@ -546,38 +668,32 @@ public class KillAura extends Module {
         if (fovValue >= 180) return true;
 
         Vec3d eye = mc.player.getEyePos();
-
         Box box = entity.getBoundingBox();
         Vec3d targetCenter = new Vec3d(
             (box.minX + box.maxX) * 0.5,
             (box.minY + box.maxY) * 0.5,
             (box.minZ + box.maxZ) * 0.5
         );
-
         Vec3d toTarget = targetCenter.subtract(eye);
-
         if (toTarget.lengthSquared() < 1e-6) return true;
 
-        double dx = toTarget.x;
-        double dy = toTarget.y;
-        double dz = toTarget.z;
-
+        double dx = toTarget.x, dy = toTarget.y, dz = toTarget.z;
         double targetYaw = Math.toDegrees(Math.atan2(-dx, dz));
         double horizontal = Math.sqrt(dx * dx + dz * dz);
         double targetPitch = -Math.toDegrees(Math.atan2(dy, horizontal));
 
-        double playerYaw = mc.player.getYaw();
-        double playerPitch = mc.player.getPitch();
-
-        double yawDiff = Math.abs(MathHelper.wrapDegrees((float)(targetYaw - playerYaw)));
-        double pitchDiff = Math.abs(targetPitch - playerPitch);
-
+        double yawDiff = Math.abs(MathHelper.wrapDegrees((float)(targetYaw - mc.player.getYaw())));
+        double pitchDiff = Math.abs(targetPitch - mc.player.getPitch());
         return yawDiff <= fovValue && pitchDiff <= fovValue;
     }
 
     private void stopAttacking() {
-        if (!attacking) return;
+        if (!attacking) {
+            pendingAttackTarget = null;
+            return;
+        }
         attacking = false;
+        pendingAttackTarget = null;
         Aim.stopLooking();
         if (wasPathing) {
             PathManagers.get().resume();
@@ -593,6 +709,10 @@ public class KillAura extends Module {
         return targets.isEmpty() ? null : targets.getFirst();
     }
 
+    public double getAttackCharge() {
+        return attackCharge.get();
+    }
+
     // ================================================================
     //  Debug HUD
     // ================================================================
@@ -606,7 +726,6 @@ public class KillAura extends Module {
             return;
         }
         wasDebugOn = true;
-
         if (mc.player == null) return;
         StealthNotificationHud.setDebugText(DEBUG_KEY, buildDebugText());
     }
@@ -615,44 +734,51 @@ public class KillAura extends Module {
         if (mc.player == null) return Text.literal("KillAura");
 
         MutableText t = Text.literal("§7[§bKA§7] ");
-
-        // 状态
         t.append(Text.literal(attacking ? "§aAtk" : "§8Idle"));
 
-        // 目标
         Entity primary = targets.isEmpty() ? null : targets.getFirst();
         if (primary != null) {
             double dist = mc.player.distanceTo(primary);
             String hpStr = primary instanceof LivingEntity le
-                ? String.format(" §f%.0fHP", le.getHealth())
-                : "";
+                ? String.format(" §f%.0fHP", le.getHealth()) : "";
             boolean inFov = isWithinFov(primary);
             String fovTag = inFov ? "§aFOV" : "§cFOV";
             t.append(Text.literal(String.format(" §7| Tgt §e%s §7%.1fm%s §7| %s",
-                abbreviate(primary.getName().getString(), 12), dist, hpStr, fovTag)));
+                abbreviate(primary.getName().getString()), dist, hpStr, fovTag)));
         } else {
             t.append(Text.literal(" §7| §8No target"));
         }
 
-        // 手持
         ItemStack held = mc.player.getMainHandStack();
         int heldSlot = mc.player.getInventory().getSelectedSlot() + 1;
-        String heldName = held.isEmpty() ? "§8Empty" : "§e" + abbreviate(held.getName().getString(), 12);
+        String heldName = held.isEmpty() ? "§8Empty" : "§e" + abbreviate(held.getName().getString());
         t.append(Text.literal(" §7| Hold " + heldName + "§7@" + heldSlot));
 
-        // 长矛加成
-        if (spearBonusActive) {
-            t.append(Text.literal(" §7| §dSP+"));
-        }
+        if (spearBonusActive) t.append(Text.literal(" §7| §dSP+"));
 
-        // 下落
+        if (pendingAttackTarget != null) t.append(Text.literal(" §7| §cPEND"));
+        else if (suppressingInput) t.append(Text.literal(" §7| §cSUP"));
+
+        // 下落窗口分类
         double fall = mc.player.fallDistance;
         if (fall > 0.01) {
-            String fallTag = fallAttackExecuted ? "§cFALL" : "§eFALL";
-            t.append(Text.literal(String.format(" §7| %s%.1f", fallTag, fall)));
+            if (fall < 0.3) {
+                // 微下落：直接攻击抓住暴击窗口
+                t.append(Text.literal(String.format(" §7| §dMICRO%.2f", fall)));
+            } else if (fall < 1.5f) {
+                // 中下落：两阶段（停疾跑）
+                t.append(Text.literal(String.format(" §7| §6WINC%.2f", fall)));
+            } else {
+                // 大下落：直接下落攻击
+                String fallTag = fallAttackExecuted ? "§cFALL" : "§eFALL";
+                t.append(Text.literal(String.format(" §7| %s%.1f", fallTag, fall)));
+            }
+        } else if (!mc.player.isOnGround() && risingTicks > 0) {
+            t.append(Text.literal(String.format(" §7| §6UP%d", risingTicks)));
         }
 
-        // 冷却（蓄力百分比）
+        if (mc.player.isSprinting()) t.append(Text.literal(" §7| §dSPR"));
+
         float delay = 0.5f;
         if (tpsSync.get()) delay /= (TickRate.INSTANCE.getTickRate() / 20);
         float cd = mc.player.getAttackCooldownProgress(delay);
@@ -663,17 +789,11 @@ public class KillAura extends Module {
         return t;
     }
 
-    private static String abbreviate(String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
+    private static String abbreviate(String s) {
+        return s.length() <= 12 ? s : s.substring(0, 12 - 1) + "…";
     }
 
-    public enum AttackItems {
-        Weapons,
-        All
-    }
-
-    public enum RotationMode {
-        Vanilla,
-        None
-    }
+    public enum AttackItems { Weapons, All }
+    public enum AttackMode { Packet, Click }
+    public enum RotationMode { Vanilla, None }
 }

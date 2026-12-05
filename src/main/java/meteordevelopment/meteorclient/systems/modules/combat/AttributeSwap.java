@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHud;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -154,7 +155,7 @@ public class AttributeSwap extends Module {
 
     private final Setting<Boolean> enchantWindBurst = sgMaceEnchants.add(new BoolSetting.Builder()
         .name("wind-burst").description("Swaps to a Mace with Wind Burst to launch up when hitting while falling.")
-        .defaultValue(true).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
+        .defaultValue(false).visible(() -> mode.get() == Mode.Smart && maceSwapping.get()).build()
     );
 
     private final Setting<Boolean> enchantImpaling = sgOtherEnchants.add(new BoolSetting.Builder()
@@ -412,11 +413,22 @@ public class AttributeSwap extends Module {
     //  Slot scoring
     // ================================================================
 
+    private boolean preferBreachOverDensity() {
+        if (mc.player == null) return false;
+
+        KillAura killAura = Modules.get().get(KillAura.class);
+        if (killAura == null) return false;
+
+        float charge = mc.player.getAttackCooldownProgress(0.5f);
+        return charge > killAura.getAttackCharge();
+    }
+
     private int getBestMaceSlot(Entity target) {
         if (mc.player == null) return -1;
 
         boolean isLiving = target instanceof LivingEntity;
         double armor = isLiving ? ((LivingEntity) target).getAttributeValue(EntityAttributes.ARMOR) : 0;
+        boolean preferBreach = preferBreachOverDensity();
 
         int bestSlot = -1;
         double bestScore = -Double.MAX_VALUE;
@@ -427,7 +439,8 @@ public class AttributeSwap extends Module {
 
             double score = 0;
             if (regularMace.get()) score += 40;
-            if (enchantDensity.get()) {
+            // 蓄力进度 > KillAura attack-charge 时，下落猛击弃用致密、改用破甲
+            if (!preferBreach && enchantDensity.get()) {
                 int density = Utils.getEnchantmentLevel(stack, Enchantments.DENSITY);
                 if (density > 0) score += 50 + density * mc.player.fallDistance * 2;
             }
