@@ -8,9 +8,14 @@ package meteordevelopment.meteorclient.utils.entity;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongBidirectionalIterator;
 import it.unimi.dsi.fastutil.longs.LongSortedSet;
+import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.mixin.*;
+import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
+import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.AbstractBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
@@ -23,16 +28,24 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.fluid.Fluid;
 import net.minecraft.fluid.Fluids;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.ChunkSectionPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.GameMode;
 import net.minecraft.world.entity.EntityLookup;
 import net.minecraft.world.entity.EntityTrackingSection;
 import net.minecraft.world.entity.SectionedEntityCache;
 import net.minecraft.world.entity.SimpleEntityLookup;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
@@ -88,6 +101,110 @@ public class EntityUtils {
 
     public static float getTotalHealth(LivingEntity target) {
         return target.getHealth() + target.getAbsorptionAmount();
+    }
+
+    // ================================================================
+    //  举盾判定：原版 isBlocking + 主手盾牌补偿
+    // ================================================================
+
+    private static final int SHIELD_MAIN_HAND_WINDOW = 60; // 3 秒（20 ticks/s）
+    private static final double BLOCK_VIEW_YAW = 60.0;
+    private static final double BLOCK_VIEW_PITCH = 60.0;
+
+    // 实体 UUID -> 主手首次出现盾牌的 tick
+    private static final Map<UUID, Integer> shieldMainHandStart = new HashMap<>();
+
+    @PreInit
+    public static void init() {
+        MeteorClient.EVENT_BUS.subscribe(EntityUtils.class);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    private static void onTick(TickEvent.Pre event) {
+        if (mc.player == null || mc.world == null) return;
+
+        int tick = mc.player.age;
+        Set<UUID> present = new HashSet<>();
+
+        for (PlayerEntity player : mc.world.getPlayers()) {
+            if (player == mc.player) continue;
+
+            present.add(player.getUuid());
+
+            if (player.getMainHandStack().isOf(Items.SHIELD)) {
+                shieldMainHandStart.putIfAbsent(player.getUuid(), tick);
+            } else {
+                shieldMainHandStart.remove(player.getUuid());
+            }
+        }
+
+        // 清理已离开世界的玩家，避免重进后沿用旧时间
+        shieldMainHandStart.keySet().removeIf(uuid -> !present.contains(uuid));
+    }
+
+    /**
+     * 对方是否处于“举盾”状态：
+     * 1. 原版 isBlocking()（含副手），不做额外判定；
+     * 2. 主手盾牌 + 主手刚拿出盾牌 3 秒内 + 对方视线看向我（yaw/pitch 各 ±60° 的视野内包含我碰撞箱的 8 个角点）。
+     * 主手拿盾超过 3 秒则不算举盾。
+     */
+    public static boolean isEffectivelyBlocking(LivingEntity target) {
+        if (target == null) return false;
+
+        // 原版判定（副手盾牌等），不追加
+        if (target.isBlocking()) return true;
+
+        // 主手必须是盾牌
+        if (!target.getMainHandStack().isOf(Items.SHIELD)) return false;
+
+        int tick = mc.player != null ? mc.player.age : 0;
+        Integer start = shieldMainHandStart.get(target.getUuid());
+
+        if (start == null) {
+            start = tick;
+            shieldMainHandStart.put(target.getUuid(), tick);
+        }
+
+        // 主手拿盾超过 3 秒 → 不算举盾
+        if (tick - start > SHIELD_MAIN_HAND_WINDOW) return false;
+
+        // 对方视线看向我
+        return isLookingAtMe(target);
+    }
+
+    // 对方视线（yaw/pitch 各 ±60°）是否包含我碰撞箱的任一角点
+    private static boolean isLookingAtMe(LivingEntity viewer) {
+        if (mc.player == null) return false;
+
+        Box box = mc.player.getBoundingBox();
+        Vec3d eye = viewer.getEyePos();
+
+        double viewerYaw = viewer.getYaw();
+        double viewerPitch = viewer.getPitch();
+
+        double[] xs = { box.minX, box.maxX };
+        double[] ys = { box.minY, box.maxY };
+        double[] zs = { box.minZ, box.maxZ };
+
+        for (double x : xs) {
+            for (double y : ys) {
+                for (double z : zs) {
+                    Vec3d dir = new Vec3d(x, y, z).subtract(eye);
+                    if (dir.lengthSquared() < 1.0E-6) return true;
+
+                    double targetYaw = Math.toDegrees(Math.atan2(-dir.x, dir.z));
+                    double horizontal = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
+                    double targetPitch = -Math.toDegrees(Math.atan2(dir.y, horizontal));
+
+                    double yawDiff = Math.abs(MathHelper.wrapDegrees((float) (targetYaw - viewerYaw)));
+                    double pitchDiff = Math.abs(targetPitch - viewerPitch);
+
+                    if (yawDiff <= BLOCK_VIEW_YAW && pitchDiff <= BLOCK_VIEW_PITCH) return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     public static int getPing(PlayerEntity player) {

@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHu
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.*;
@@ -563,7 +564,7 @@ public class KillAura extends Module {
         boolean isFalling = mc.player.fallDistance > 1.5f;
         if (isFalling) {
             if (!fallAttackExecuted) {
-                boolean targetBlocking = target instanceof LivingEntity living && living.isBlocking();
+                boolean targetBlocking = target instanceof LivingEntity living && EntityUtils.isEffectivelyBlocking(living);
                 if (targetBlocking) fallAttackShieldDouble = true;
                 fallAttackExecuted = true;
             } else {

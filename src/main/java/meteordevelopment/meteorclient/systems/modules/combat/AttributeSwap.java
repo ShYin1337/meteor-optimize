@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.systems.hud.elements.StealthNotificationHu
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
@@ -263,7 +264,7 @@ public class AttributeSwap extends Module {
 
     private int findShieldBreakSlot(Entity target) {
         if (target == null || !smartShieldBreak.get()) return -1;
-        if (!(target instanceof LivingEntity living) || !living.isBlocking()) return -1;
+        if (!(target instanceof LivingEntity living) || !EntityUtils.isEffectivelyBlocking(living)) return -1;
         if (mc.player == null) return -1;
 
         // 下落 > 1.5：破盾锤特殊处理——每个坠落阶段第一下切斧，之后直到落地都切最佳重锤
@@ -610,7 +611,7 @@ public class AttributeSwap extends Module {
 
         double armor = living.getAttributeValue(EntityAttributes.ARMOR);
         float health = living.getHealth();
-        String block = living.isBlocking() ? " §cBLK" : "";
+        String block = EntityUtils.isEffectivelyBlocking(living) ? " §cBLK" : "";
 
         return String.format("§e%s §7%.1fm §f%.0fHP §f%.0fAR%s",
             name, dist, health, armor, block);
