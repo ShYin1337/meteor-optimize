@@ -5,6 +5,8 @@
 
 package meteordevelopment.meteorclient.systems.modules.combat;
 
+import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
+import meteordevelopment.meteorclient.events.meteor.MouseScrollEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
@@ -14,12 +16,17 @@ import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.ButtonBlock;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
+import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
+import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.util.Hand;
+import net.minecraft.util.PlayerInput;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -33,13 +40,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * 自围 + 头顶封顶：
- *   - 自动识别碰撞箱占据的方块列，围住脚部层和头部层的水平 4 邻
- *   - 玩家水平占据的列在 footY+2（头顶正上方），如果该位置有支撑面
- *     （6 邻居中存在实心方块），也会作为放置目标 → 头顶被方块封顶
- *   - 玩家移动后新出现的空位自动填补
- */
 public class SelfSurround extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -56,6 +56,12 @@ public class SelfSurround extends Module {
     private final Setting<Boolean> onlyOnGround = sgGeneral.add(new BoolSetting.Builder()
         .name("only-on-ground").description("Only surround when on ground.")
         .defaultValue(false).build()
+    );
+    private final Setting<Boolean> sneakOnInteractable = sgGeneral.add(new BoolSetting.Builder()
+        .name("sneak-on-interactable")
+        .description("Briefly sneak before placing on interactable blocks (chests, ender chests, etc.) to avoid opening GUI.")
+        .defaultValue(true)
+        .build()
     );
 
     // ==================== 通用 ====================
@@ -101,9 +107,14 @@ public class SelfSurround extends Module {
     private int surroundTargetSlot = -1;
     private int surroundRotateTimer = 0;
 
+    private boolean guiInteractedThisTick = false;
+
+    /** 我们自己调用 swingHand 后的宽限 tick 数，用于区分自己的 swing 与外部攻击 swing */
+    private int selfSwingTicks = 0;
+
     public SelfSurround() {
         super(Categories.Combat, "self-surround",
-            "Surround yourself with blocks (including head-above if supported).");
+            "Surround yourself with blocks (including foot/head if supported).");
     }
 
     // ==================== 生命周期 ====================
@@ -138,6 +149,8 @@ public class SelfSurround extends Module {
         surroundHit = null;
         surroundTargetSlot = -1;
         surroundRotateTimer = 0;
+        guiInteractedThisTick = false;
+        selfSwingTicks = 0;
     }
 
     private void swapBack() {
@@ -158,6 +171,21 @@ public class SelfSurround extends Module {
         }
     }
 
+    // ==================== 鼠标事件订阅 ====================
+    @EventHandler
+    private void onMouseClick(MouseClickEvent event) {
+        if (mc.currentScreen != null) {
+            guiInteractedThisTick = true;
+        }
+    }
+
+    @EventHandler
+    private void onMouseScroll(MouseScrollEvent event) {
+        if (mc.currentScreen != null) {
+            guiInteractedThisTick = true;
+        }
+    }
+
     // ==================== 转头速度 ====================
     private void aimAt(Vec3d point) {
         if (point == null) return;
@@ -169,17 +197,75 @@ public class SelfSurround extends Module {
         return (int) Math.max(20, Math.min(300, 30 / speed));
     }
 
-    // ==================== 统一放置 ====================
+    // ==================== 潜行放置可交互方块 ====================
+    private boolean isInteractable(BlockPos pos) {
+        if (mc.world == null) return false;
+        BlockState state = mc.world.getBlockState(pos);
+
+        if (state.hasBlockEntity()) return true;
+
+        return state.isIn(BlockTags.ANVIL)
+            || state.isIn(BlockTags.BEDS)
+            || state.isIn(BlockTags.SHULKER_BOXES)
+            || state.isOf(Blocks.CRAFTING_TABLE)
+            || state.isOf(Blocks.CARTOGRAPHY_TABLE)
+            || state.isOf(Blocks.LOOM)
+            || state.isOf(Blocks.STONECUTTER)
+            || state.isOf(Blocks.SMITHING_TABLE)
+            || state.isOf(Blocks.GRINDSTONE)
+            || state.isOf(Blocks.LECTERN)
+            || state.isOf(Blocks.BELL)
+            || state.isOf(Blocks.JUKEBOX)
+            || state.isOf(Blocks.NOTE_BLOCK)
+            || state.isOf(Blocks.DAYLIGHT_DETECTOR)
+            || state.isOf(Blocks.REPEATER)
+            || state.isOf(Blocks.COMPARATOR)
+            || state.isOf(Blocks.LEVER)
+            || state.getBlock() instanceof ButtonBlock;
+    }
+
     /**
-     * 无论 ignoreWalls 开关，都走 interactBlock + 手动 swing。
-     * - ignoreWalls=false：hit 来自 world.raycast，已被遮挡过滤
-     * - ignoreWalls=true ：hit 来自 Box.raycast，穿墙
+     * 1.21.11：mc.player.input 是 Input 类型，真正的 PlayerInput 是它的字段。
+     * PlayerInputC2SPacket 直接接收 PlayerInput 对象。
      */
+    private void sendSneakingPacket(boolean sneaking) {
+        if (mc.player == null || mc.getNetworkHandler() == null) return;
+
+        PlayerInput current = mc.player.input.playerInput;
+        PlayerInput newInput = new PlayerInput(
+            current.forward(),
+            current.backward(),
+            current.left(),
+            current.right(),
+            current.jump(),
+            sneaking,
+            current.sprint()
+        );
+
+        mc.getNetworkHandler().sendPacket(new PlayerInputC2SPacket(newInput));
+    }
+
+    // ==================== 统一放置 ====================
     private void doPlace(BlockHitResult hit) {
         if (mc.player == null || mc.interactionManager == null || hit == null) return;
 
+        boolean needSneak = sneakOnInteractable.get()
+            && isInteractable(hit.getBlockPos())
+            && !mc.player.isSneaking();
+
+        if (needSneak) {
+            sendSneakingPacket(true);
+        }
+
         mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
         mc.player.swingHand(Hand.MAIN_HAND);
+
+        // ★ 标记：这是我们自己触发的 swing，接下来 4 tick 内忽略 handSwinging 攻击检测
+        selfSwingTicks = 4;
+
+        if (needSneak) {
+            sendSneakingPacket(false);
+        }
     }
 
     // ==================== Tick.Pre ====================
@@ -187,6 +273,24 @@ public class SelfSurround extends Module {
     private void onTickPre(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
         if (stage == Stage.IDLE || stage == Stage.FINISHING) return;
+
+        // 挖掘中不放置
+        if (mc.interactionManager != null && mc.interactionManager.isBreakingBlock()) return;
+        // 原版攻击中不放置
+        if (mc.options.attackKey.isPressed()) return;
+        // 外部攻击检测：消耗自己的 swing 宽限期后再看 handSwinging
+        if (selfSwingTicks > 0) {
+            selfSwingTicks--;
+        } else if (mc.player.handSwinging) {
+            return;
+        }
+        // 使用物品中不放置
+        if (mc.player.isUsingItem()) return;
+        // GUI 点击的 tick 不放置
+        if (guiInteractedThisTick) {
+            guiInteractedThisTick = false;
+            return;
+        }
 
         if (timer > 0) {
             timer--;
@@ -200,7 +304,7 @@ public class SelfSurround extends Module {
 
     // ==================== Surround ====================
     private void handleSurroundRotating() {
-        if(mc.player == null) return;
+        if (mc.player == null) return;
         if (onlyOnGround.get() && !mc.player.isOnGround()) {
             Aim.stopLooking();
             return;
@@ -212,7 +316,6 @@ public class SelfSurround extends Module {
             return;
         }
 
-        // 已有目标：校验 + 重算瞄准点
         if (surroundTarget != null) {
             surroundRotateTimer++;
 
@@ -226,7 +329,6 @@ public class SelfSurround extends Module {
                 if (hit != null) {
                     surroundHit = hit;
 
-                    // 提前放置判定：视线已指向支撑面 或 角度到位 或 超时
                     boolean canPlace = Aim.isLookingAtSupport(
                         hit.getBlockPos(), hit.getSide(),
                         interactRange.get(), ignoreWalls.get())
@@ -242,13 +344,11 @@ public class SelfSurround extends Module {
                 }
             }
 
-            // 目标失效，重选
             surroundTarget = null;
             surroundHit = null;
             surroundRotateTimer = 0;
         }
 
-        // 选择新目标
         BlockPos next = findBestSurroundTarget(required);
         if (next == null) {
             Aim.stopLooking();
@@ -307,12 +407,6 @@ public class SelfSurround extends Module {
         Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST
     };
 
-    /**
-     * 计算当前需要放置的所有位置：
-     *   1. 玩家碰撞箱占据的方块列（水平 1-2 列），垂直 footY 和 footY+1 两层
-     *   2. 对每个占据方块取水平 4 邻 → 得到"围边"集合（不含对角）
-     *   3. 玩家水平占据的列在 footY+2（头顶正上方），如果该位置可放置且有支撑面 → 加入
-     */
     private Set<BlockPos> getRequiredPositions() {
         Set<BlockPos> required = new HashSet<>();
         if (mc.player == null || mc.world == null) return required;
@@ -332,7 +426,6 @@ public class SelfSurround extends Module {
             }
         }
 
-        // 水平 4 邻（围边，不含对角）
         for (BlockPos pos : occupied) {
             for (Direction dir : HORIZONTAL) {
                 BlockPos neighbor = pos.offset(dir);
@@ -342,8 +435,15 @@ public class SelfSurround extends Module {
             }
         }
 
-        // 头顶封顶：玩家水平列在 footY+2 位置
-        // 只在该位置可替换且有支撑面时才加入
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                BlockPos foot = new BlockPos(x, footY - 1, z);
+                if (mc.world.getBlockState(foot).isReplaceable() && hasSupport(foot)) {
+                    required.add(foot);
+                }
+            }
+        }
+
         for (int x = minX; x <= maxX; x++) {
             for (int z = minZ; z <= maxZ; z++) {
                 BlockPos headAbove = new BlockPos(x, footY + 2, z);
@@ -356,7 +456,6 @@ public class SelfSurround extends Module {
         return required;
     }
 
-    /** 6 邻居中至少有一个实心（不可替换）方块 */
     private boolean hasSupport(BlockPos pos) {
         if (mc.world == null) return false;
         for (Direction dir : Direction.values()) {
@@ -402,7 +501,6 @@ public class SelfSurround extends Module {
         if (!state.isReplaceable()) return false;
 
         Box box = new Box(pos);
-        // ★ 忽略可被挤开的实体（掉落物、经验球），它们不阻止方块放置
         List<Entity> blockingEntities = mc.world.getOtherEntities(mc.player, box, entity ->
             !(entity instanceof ItemEntity) && !(entity instanceof ExperienceOrbEntity)
         );
