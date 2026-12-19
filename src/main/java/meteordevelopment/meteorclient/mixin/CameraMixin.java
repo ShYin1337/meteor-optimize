@@ -14,6 +14,7 @@ import meteordevelopment.meteorclient.systems.modules.render.Freecam;
 import meteordevelopment.meteorclient.systems.modules.render.NoRender;
 import meteordevelopment.meteorclient.systems.modules.render.SmoothCamera;
 import meteordevelopment.meteorclient.systems.modules.world.HighwayBuilder;
+import meteordevelopment.meteorclient.utils.player.Aim;
 import net.minecraft.block.enums.CameraSubmersionType;
 import net.minecraft.client.render.Camera;
 import net.minecraft.entity.Entity;
@@ -105,17 +106,25 @@ public abstract class CameraMixin implements ICamera {
         Freecam freecam = Modules.get().get(Freecam.class);
         FreeLook freeLook = Modules.get().get(FreeLook.class);
 
+        // ===== 用户主动视角（最高优先级） =====
         if (freecam != null && freecam.isActive()) {
             args.set(0, (float) freecam.getYaw(tickDelta));
             args.set(1, (float) freecam.getPitch(tickDelta));
         }
+        else if (freeLook != null && freeLook.isActive()) {
+            args.set(0, freeLook.cameraYaw);
+            args.set(1, freeLook.cameraPitch);
+        }
+        // ===== 功能自带的视角修正（被用户主动视角覆盖） =====
         else if (Modules.get().isActive(HighwayBuilder.class)) {
             args.set(0, yaw);
             args.set(1, pitch);
         }
-        else if (freeLook != null && freeLook.isActive()) {
-            args.set(0, freeLook.cameraYaw);
-            args.set(1, freeLook.cameraPitch);
+        else if (Aim.isSilentActive()) {
+            // ★ 用 freelook 相机视角（跟随鼠标）覆盖相机显示
+            //   真实视角（mc.player.yaw/pitch）由 Aim.applyRotation 拉到目标角度
+            args.set(0, Aim.getCameraYaw());
+            args.set(1, Aim.getCameraPitch());
         }
     }
 

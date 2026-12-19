@@ -170,24 +170,6 @@ public class Config extends System<Config> {
         .build()
     );
 
-    public final Setting<Boolean> deleteChatFeedback = sgChat.add(new BoolSetting.Builder()
-        .name("delete-chat-feedback")
-        .description("Delete previous matching chat feedback to keep chat clear.")
-        .visible(chatFeedback::get)
-        .defaultValue(true)
-        .build()
-    );
-
-    // 在你的 Config 类中找到 sgChat 组，添加以下代码：
-    public final Setting<Double> chatNotificationDuration = sgChat.add(new DoubleSetting.Builder()
-        .name("chat-notification-duration")
-        .description("How long to keep chat notifications visible (in seconds).")
-        .defaultValue(3.0) // 默认 3 秒
-        .min(0.5)
-        .sliderRange(0.5, 10.0)
-        .build()
-    );
-
     // Keys (★ 新增的按键设置)
     public final Setting<Keybind> openGuiKey = sgKeys.add(new KeybindSetting.Builder()
         .name("open-gui-key")
@@ -208,6 +190,22 @@ public class Config extends System<Config> {
         .name("rotation-hold")
         .description("Hold long to hold server side rotation when not sending any packets.")
         .defaultValue(4)
+        .build()
+    );
+
+    public final Setting<Boolean> silentAim = sgMisc.add(new BoolSetting.Builder()
+        .name("silent-aim")
+        .description("Hide camera rotation during aim (like freelook) — server still receives the rotation.")
+        .defaultValue(false)
+        .build()
+    );
+
+    public final Setting<Double> turnSpeed = sgMisc.add(new DoubleSetting.Builder()
+        .name("turn-speed")
+        .description("Default aim turn speed. 1.0 = instant, lower = slower. Also used for silent-aim return transition.")
+        .defaultValue(0.3)
+        .min(0.01)
+        .sliderRange(0.01, 1.0)
         .build()
     );
 

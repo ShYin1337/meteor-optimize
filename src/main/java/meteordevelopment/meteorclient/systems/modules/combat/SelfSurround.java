@@ -14,6 +14,9 @@ import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.ExperienceOrbEntity;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
@@ -74,7 +77,7 @@ public class SelfSurround extends Module {
     private final Setting<Double> turnSpeed = sgGeneral.add(new DoubleSetting.Builder()
         .name("turn-speed")
         .description("Aim interpolation factor. 1.0 = instant, lower = slower/smoother.")
-        .defaultValue(1.0)
+        .defaultValue(0.3)
         .min(0.01)
         .sliderRange(0.01, 1.0)
         .build()
@@ -169,7 +172,6 @@ public class SelfSurround extends Module {
     // ==================== 统一放置 ====================
     /**
      * 无论 ignoreWalls 开关，都走 interactBlock + 手动 swing。
-     *
      * - ignoreWalls=false：hit 来自 world.raycast，已被遮挡过滤
      * - ignoreWalls=true ：hit 来自 Box.raycast，穿墙
      */
@@ -184,7 +186,6 @@ public class SelfSurround extends Module {
     @EventHandler
     private void onTickPre(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
-        if (mc.currentScreen != null) return;
         if (stage == Stage.IDLE || stage == Stage.FINISHING) return;
 
         if (timer > 0) {
@@ -199,6 +200,7 @@ public class SelfSurround extends Module {
 
     // ==================== Surround ====================
     private void handleSurroundRotating() {
+        if(mc.player == null) return;
         if (onlyOnGround.get() && !mc.player.isOnGround()) {
             Aim.stopLooking();
             return;
@@ -228,7 +230,7 @@ public class SelfSurround extends Module {
                     boolean canPlace = Aim.isLookingAtSupport(
                         hit.getBlockPos(), hit.getSide(),
                         interactRange.get(), ignoreWalls.get())
-                        || isAimedAt(hit.getPos(), 3f)
+                        || isAimedAt(hit.getPos())
                         || surroundRotateTimer > getTurnTimeout();
 
                     if (canPlace) {
@@ -400,7 +402,11 @@ public class SelfSurround extends Module {
         if (!state.isReplaceable()) return false;
 
         Box box = new Box(pos);
-        if (!mc.world.getOtherEntities(mc.player, box).isEmpty()) return false;
+        // ★ 忽略可被挤开的实体（掉落物、经验球），它们不阻止方块放置
+        List<Entity> blockingEntities = mc.world.getOtherEntities(mc.player, box, entity ->
+            !(entity instanceof ItemEntity) && !(entity instanceof ExperienceOrbEntity)
+        );
+        if (!blockingEntities.isEmpty()) return false;
 
         for (Direction dir : Direction.values()) {
             if (!mc.world.getBlockState(pos.offset(dir)).isReplaceable()) {
@@ -411,7 +417,7 @@ public class SelfSurround extends Module {
     }
 
     // ==================== 朝向判定 ====================
-    private boolean isAimedAt(Vec3d point, float toleranceDeg) {
+    private boolean isAimedAt(Vec3d point) {
         if (mc.player == null || point == null) return false;
 
         Vec3d eye = mc.player.getEyePos();
@@ -425,7 +431,7 @@ public class SelfSurround extends Module {
 
         float yawDiff = Math.abs(MathHelper.wrapDegrees(targetYaw - mc.player.getYaw()));
         float pitchDiff = Math.abs(targetPitch - mc.player.getPitch());
-        return yawDiff < toleranceDeg && pitchDiff < toleranceDeg;
+        return yawDiff < (float) 3.0 && pitchDiff < (float) 3.0;
     }
 
     // ==================== 物品查找 ====================

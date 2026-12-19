@@ -8,6 +8,7 @@ package meteordevelopment.meteorclient.utils.player;
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.systems.config.Config;
 import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.misc.Pool;
 import meteordevelopment.orbit.EventHandler;
@@ -56,6 +57,19 @@ public class Aim {
     private static float trackingSmoothFactorPos;
     private static float trackingCurrentYaw, trackingCurrentPitch;
 
+    // ==================== 静默转头状态 ====================
+    private static boolean silentActive = false;
+    private static float silentYaw, silentPitch;
+
+    // freelook 相机视角（静默期间跟随鼠标）
+    private static float cameraYaw, cameraPitch;
+    // 上次写入 mc.player 的 yaw/pitch，用于反推鼠标 delta
+    private static float lastAppliedYaw, lastAppliedPitch;
+
+    // 返回过渡：静默结束后 mc.player.yaw 逐帧收敛到 cameraYaw（视觉不变）
+    // 收敛完成后 silentActive 才真正变 false
+    private static boolean returning = false;
+
     private Aim() {}
 
     @PreInit
@@ -63,18 +77,106 @@ public class Aim {
         ensureSubscribed();
     }
 
-    /**
-     * 确保 Aim 已订阅到 EVENT_BUS。
-     * 如果 @PreInit 未扫描到 Aim 类（例如自定义类路径），外部模块（如 SelfSurround）
-     * 可以在 onActivate 中调用本方法主动订阅，避免"lookAt 不转头"的问题。
-     */
     public static void ensureSubscribed() {
         if (subscribed) return;
         subscribed = true;
         MeteorClient.EVENT_BUS.subscribe(Aim.class);
     }
 
-    // ==================== 一次性旋转（带动画） ====================
+    // ==================== 静默转头 API ====================
+
+    private static boolean isSilentEnabled() {
+        Config config = Config.get();
+        return config != null && config.silentAim.get();
+    }
+
+    /** 读取全局默认转头速度（用于返回过渡） */
+    private static float getDefaultTurnSpeed() {
+        Config config = Config.get();
+        if (config == null) return 0.3f;
+        float speed = config.turnSpeed.get().floatValue();
+        return MathHelper.clamp(speed, 0.01f, 1.0f);
+    }
+
+    /**
+     * 开始静默转头。
+     *  - 完全空闲（silentActive=false）：常规初始化，cameraYaw 从当前鼠标方向开始。
+     *  - returning 期间（silentActive=true && returning=true）：新任务打断返回过渡，
+     *    视觉 cameraYaw 保持不变（视觉连续），从当前实体视角继续新任务。
+     */
+    private static void beginSilent() {
+        if (mc.player == null) return;
+
+        // ★ returning 期间 silentActive 仍为 true，必须允许新任务接管
+        if (silentActive && !returning) return;
+
+        float currentDisplayYaw = returning ? cameraYaw : mc.player.getYaw();
+        float currentDisplayPitch = returning ? cameraPitch : mc.player.getPitch();
+
+        returning = false;
+
+        silentYaw = mc.player.getYaw();
+        silentPitch = mc.player.getPitch();
+        cameraYaw = currentDisplayYaw;
+        cameraPitch = currentDisplayPitch;
+        lastAppliedYaw = silentYaw;
+        lastAppliedPitch = silentPitch;
+        silentActive = true;
+    }
+
+    /**
+     * 结束静默转头。
+     * - diff 小 → 直接对齐，silentActive = false
+     * - diff 大 → 启动返回过渡（returning = true），silentActive 保持 true
+     *             直到 processReturn 收敛完成才真正 silentActive = false
+     */
+    public static void endSilent() {
+        if (!silentActive) return;
+
+        if (mc.player == null) {
+            silentActive = false;
+            returning = false;
+            return;
+        }
+
+        float yawDiff = Math.abs(MathHelper.wrapDegrees(mc.player.getYaw() - cameraYaw));
+        float pitchDiff = Math.abs(mc.player.getPitch() - cameraPitch);
+
+        if (yawDiff < 0.5f && pitchDiff < 0.5f) {
+            cameraYaw = mc.player.getYaw();
+            cameraPitch = mc.player.getPitch();
+            silentActive = false;
+            returning = false;
+            return;
+        }
+
+        // 启动返回过渡，silentActive 保持 true 到收敛完成
+        returning = true;
+    }
+
+    /** 是否正在静默转头（含 freelook 和 returning 两个阶段） */
+    public static boolean isSilentActive() {
+        return silentActive;
+    }
+
+    /** 是否处于返回过渡（静默转头收尾阶段） */
+    public static boolean isReturning() {
+        return returning;
+    }
+
+    /** CameraMixin 判断是否需要相机覆盖 */
+    public static boolean isCameraOverrideActive() {
+        return silentActive || returning;
+    }
+
+    public static float getSilentYaw() { return silentYaw; }
+    public static float getSilentPitch() { return silentPitch; }
+
+    /** CameraMixin 用：视觉视角（returning 时是当前插值中的 cameraYaw，视觉连续） */
+    public static float getCameraYaw() { return cameraYaw; }
+    public static float getCameraPitch() { return cameraPitch; }
+
+    // ==================== 一次性旋转 ====================
     public static void rotate(double yaw, double pitch, int priority, boolean clientSide,
                               long durationMs, Runnable callback) {
         rotate(yaw, pitch, priority, clientSide, durationMs, 0, callback);
@@ -108,6 +210,7 @@ public class Aim {
         if (!hadTarget) {
             trackingCurrentYaw = mc.player.getYaw();
             trackingCurrentPitch = mc.player.getPitch();
+            if (isSilentEnabled()) beginSilent();
         }
     }
 
@@ -126,6 +229,7 @@ public class Aim {
         if (!hadTarget) {
             trackingCurrentYaw = mc.player.getYaw();
             trackingCurrentPitch = mc.player.getPitch();
+            if (isSilentEnabled()) beginSilent();
         }
     }
 
@@ -142,6 +246,7 @@ public class Aim {
     public static void stopLooking() {
         trackingEntity = null;
         trackingPos = null;
+        endSilent();
     }
 
     // ==================== 射线瞄准 ====================
@@ -232,17 +337,12 @@ public class Aim {
         };
     }
 
-    // ==================== 放置瞄准：自动从 6 邻居找支撑方块 ====================
+    // ==================== 放置瞄准 ====================
     public static Vec3d findAimPointForPlacement(BlockPos targetPos, double maxDist, boolean ignoreWalls) {
         BlockHitResult hit = findPlacementHit(targetPos, maxDist, ignoreWalls);
         return hit != null ? hit.getPos() : null;
     }
 
-    /**
-     * 返回可直接传给 {@code interactionManager.interactBlock} 的 BlockHitResult。
-     * 与 findAimPointForPlacement 不同：返回完整 hit 结果（含 blockPos + side），
-     * interactBlock 需要它才能绕过客户端 mc.crosshairTarget 检查，实现真正的穿墙放置。
-     */
     public static BlockHitResult findPlacementHit(BlockPos targetPos, double maxDist, boolean ignoreWalls) {
         if (targetPos == null || mc.player == null || mc.world == null) return null;
 
@@ -331,19 +431,12 @@ public class Aim {
     }
 
     // ==================== 转头过程提前判定 ====================
-    /**
-     * 检查玩家【当前实际视线】（mc.player.getYaw/getPitch）是否已经指向指定支撑面。
-     *
-     * 用于转头过程中的提前放置判定：
-     *   转头时不必等转到精确 aimPoint，只要当前视线 raycast 能命中目标支撑面，
-     *   就可以直接放置。
-     */
     public static boolean isLookingAtSupport(BlockPos supportPos, Direction face,
                                              double maxDist, boolean ignoreWalls) {
         if (supportPos == null || face == null || mc.player == null || mc.world == null) return false;
 
         Vec3d eye = mc.player.getEyePos();
-        Vec3d dir = viewDirection(mc.player.getPitch(), mc.player.getYaw());
+        Vec3d dir = viewDirection(serverPitch, serverYaw);
         if (dir.lengthSquared() < 1e-6) return false;
 
         double targetDist = eye.distanceTo(supportPos.toCenterPos());
@@ -368,7 +461,6 @@ public class Aim {
         }
     }
 
-    /** 从 yaw/pitch 算视线方向单位向量（与 MC 内部 look 向量一致） */
     private static Vec3d viewDirection(float pitch, float yaw) {
         float yRad = (float) Math.toRadians(yaw);
         float pRad = (float) Math.toRadians(pitch);
@@ -446,6 +538,7 @@ public class Aim {
     @EventHandler
     private static void onRender3D(Render3DEvent event) {
         if (mc.player == null) return;
+
         if (animating) {
             processAnimation();
         } else if (trackingEntity != null || trackingPos != null) {
@@ -456,6 +549,75 @@ public class Aim {
             rotating = false;
             clientSideRotating = false;
         }
+
+        // ★ 返回过渡：放在最后，确保不被上面的 else 分支的 rotating=false 干扰
+        if (returning) {
+            processReturn();
+        }
+    }
+
+    /**
+     * 返回过渡：让【实体视角】逐帧收敛到【视觉视角】。
+     * 关键点：
+     *   - 视觉 cameraYaw/cameraPitch 仍然跟随鼠标（玩家视角连续，无跳变）
+     *   - 实体 mc.player.yaw/pitch 逐帧向 cameraYaw 收敛
+     *   - 收敛完成后两者相等，silentActive = false
+     *     → CameraMixin 不再覆盖相机，相机显示 mc.player.yaw（== cameraYaw），视觉零跳变
+     * 修正点（对比旧版本）：
+     *   旧版是「cameraYaw 向 mc.player.yaw 收敛」——方向反了，导致收敛完成后
+     *   相机瞬间跳到 Aim 目标方向，玩家看到视角突变。
+     */
+    private static void processReturn() {
+        if (mc.player == null) {
+            returning = false;
+            silentActive = false;
+            return;
+        }
+
+        float speed = getDefaultTurnSpeed();
+
+        // 1. cameraYaw 保持连续（不做 wrap），鼠标增量仍用 wrapDegrees 计算
+        float mouseDeltaYaw = MathHelper.wrapDegrees(mc.player.getYaw() - lastAppliedYaw);
+        float mouseDeltaPitch = mc.player.getPitch() - lastAppliedPitch;
+        cameraYaw += mouseDeltaYaw;
+        cameraPitch = MathHelper.clamp(cameraPitch + mouseDeltaPitch, -90f, 90f);
+
+        // 2. 差值用 wrapDegrees（最短路径），这一步是对的
+        float yawDiff = MathHelper.wrapDegrees(cameraYaw - mc.player.getYaw());
+        float pitchDiff = cameraPitch - mc.player.getPitch();
+
+        // 3. 收敛判定
+        if (Math.abs(yawDiff) < 0.5f && Math.abs(pitchDiff) < 0.5f) {
+            // ★ 连续对齐：getYaw() + yawDiff，而不是直接 cameraYaw
+            //   cameraYaw 和 mc.player.yaw 在数值上可能差 360° 的整数倍，
+            //   直接赋值会造成数值跳变，必须保持连续
+            float finalYaw = mc.player.getYaw() + yawDiff;
+            float finalPitch = mc.player.getPitch() + pitchDiff;
+            mc.player.setYaw(finalYaw);
+            mc.player.setPitch(finalPitch);
+            serverYaw = finalYaw;
+            serverPitch = finalPitch;
+            lastAppliedYaw = finalYaw;
+            lastAppliedPitch = finalPitch;
+            rotating = false;
+            returning = false;
+            silentActive = false;
+            return;
+        }
+
+        // 4. ★ 不 wrap！让 mc.player.yaw 连续推进，跨过 ±180 时保持数值连续
+        //   （比如 -179 → -180.5 → -182 → -184，而不是 -179 → 179.5）
+        float newYaw = mc.player.getYaw() + yawDiff * speed;
+        float newPitch = MathHelper.clamp(mc.player.getPitch() + pitchDiff * speed, -90f, 90f);
+
+        mc.player.setYaw(newYaw);
+        mc.player.setPitch(newPitch);
+        serverYaw = newYaw;
+        serverPitch = newPitch;
+        rotating = true;
+        rotationTimer = 0;
+        lastAppliedYaw = newYaw;
+        lastAppliedPitch = newPitch;
     }
 
     private static void processAnimation() {
@@ -531,10 +693,28 @@ public class Aim {
 
     private static void applyRotation(float yaw, float pitch) {
         if (mc.player == null) return;
+
+        if (silentActive && !isSilentEnabled()) {
+            endSilent();
+        }
+
+        // ★ 只在纯 freelook 时捕获鼠标 delta
+        if (silentActive && !returning) {
+            float mouseDeltaYaw = MathHelper.wrapDegrees(mc.player.getYaw() - lastAppliedYaw);
+            float mouseDeltaPitch = mc.player.getPitch() - lastAppliedPitch;
+            cameraYaw += mouseDeltaYaw;                                  // ← 去掉 wrapDegrees
+            cameraPitch = MathHelper.clamp(cameraPitch + mouseDeltaPitch, -90f, 90f);
+        }
+
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
         serverYaw = yaw;
         serverPitch = pitch;
+        rotating = true;
+        rotationTimer = 0;
+
+        lastAppliedYaw = yaw;
+        lastAppliedPitch = pitch;
     }
 
     private static void startNextAnimation() {

@@ -192,7 +192,7 @@ public class KillAura extends Module {
 
     private final Setting<Double> minSprintCancelDistance = sgTiming.add(new DoubleSetting.Builder()
         .name("min-sprint-cancel-distance")
-        .description("Weapon charge percentage required before attacking (1.0 = 100%).")
+        .description("【已废弃】疾跑攻击时无论下落多少都必须停疾跑，此设置不再起作用，仅为兼容保留。")
         .defaultValue(0.0)
         .min(0.0)
         .max(1.5)
@@ -230,7 +230,7 @@ public class KillAura extends Module {
     private final boolean[] hotbarKeyLastState = new boolean[9];
 
     private boolean suppressingInput = false;
-    private final boolean[] suppressedKeyStates = new boolean[5];
+    private final boolean[] suppressedKeyStates = new boolean[4]; // forward/back/left/right
 
     private Entity pendingAttackTarget = null;
 
@@ -301,7 +301,7 @@ public class KillAura extends Module {
         if (ignoreInvisible.get() && entity.isInvisible()) return false;
 
         Box hitbox = getAttackBox(entity);
-        double effectiveRange = getEffectiveRange(); // 已包含长矛加成
+        double effectiveRange = getEffectiveRange();
         return PlayerUtils.isWithin(
             MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
             MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
@@ -313,11 +313,6 @@ public class KillAura extends Module {
     private double getSpearRangeBonus() { return spearBonusActive ? 1.5 : 0; }
     private double getHitboxExpansion() { return spearBonusActive ? 0.125 : 0; }
 
-    /**
-     * 有效攻击范围（已包含长矛加成）。
-     * - Packet 模式：使用 range 设置值 + 长矛加成
-     * - Click 模式：使用原版交互距离 3.0 + 长矛加成
-     */
     private double getEffectiveRange() {
         double base = attackMode.get() == AttackMode.Click ? 3.0 : range.get();
         return base + getSpearRangeBonus();
@@ -364,23 +359,26 @@ public class KillAura extends Module {
         // ---- 2. 长矛加成 ----
         spearBonusActive = heldSpearLastTick && isHoldingSpear();
 
-        // ---- 3. 处理挂起攻击（仅由"中下落窗口"产生） ----
+        // ---- 3. 处理挂起攻击（由"疾跑取消"两阶段流程产生） ----
         if (pendingAttackTarget != null) {
             Entity target = pendingAttackTarget;
             pendingAttackTarget = null;
 
             if (target.isAlive() && !target.isRemoved() && canAttackNow()) {
-                // 停疾跑已在上一 tick 发出，服务端已收到 STOP_SPRINTING
+                // 上一 tick 已经发出 STOP_SPRINTING 包，服务端此时应已把 isSprinting 设为 false
+                // 服务端处理攻击包时 isSprinting = false → 不会触发"疾跑攻击减速"
+                // 客户端也不应用削减 → 完全同步
                 mc.player.setSprinting(false);
                 performAttack(target);
             } else {
-                // 暴击窗口错过，丢弃，让主循环重新尝试
                 fallAttackExecuted = false;
                 fallAttackShieldDouble = false;
             }
+            // 无论攻击是否执行，都要恢复被抑制的输入
+            restoreSuppressedInput();
         }
 
-        // ---- 4. 恢复输入 ----
+        // ---- 4. 恢复输入（兜底） ----
         if (suppressingInput) {
             restoreSuppressedInput();
         }
@@ -523,7 +521,6 @@ public class KillAura extends Module {
         if (mc.player == null) return null;
         Vec3d start = mc.player.getCameraPosVec(1.0f);
         Vec3d look = mc.player.getRotationVec(1.0f);
-        // 使用统一的有效范围（含长矛加成，且 Click / Packet 各自正确）
         Vec3d end = start.add(look.multiply(getEffectiveRange()));
         Entity best = null;
         double bestDistSq = Double.MAX_VALUE;
@@ -549,12 +546,25 @@ public class KillAura extends Module {
         return mc.player.isOnGround() || risingTicks > 10;
     }
 
-    // ★ 是否处于"需要停疾跑的中下落窗口"——只有这个区间才走两阶段
+    // ================================================================
+    // ★ 核心修复：疾跑攻击必须走两阶段
+    // ================================================================
+    //
+    // 原因：Minecraft 原版 PlayerEntity.attack() 中，当攻击瞬间 isSprinting()
+    // 为 true 且攻击冷却 > 90% 时，服务端会对攻击者应用"疾跑攻击减速"
+    // （水平速度 × 0.6 + 停止疾跑）。但客户端 ClientPlayerInteractionManager
+    // 的 attackEntity() 只发送攻击包 + 重置冷却，不会执行这段物理惩罚。
+    // 于是下一 tick：客户端按"正常速度"发位置包，服务端用"0.6 倍速"做
+    // Simulation 预测 → 位置不一致 → 反作弊 Simulation Flag。
+    //
+    // 只要攻击前先发出 STOP_SPRINTING 包并等一个 tick，让服务端在收到攻击
+    // 包时 isSprinting() 已经是 false，就不会触发速度削减，两边就同步了。
+    //
+    // 所以：只要玩家在疾跑，无论 fallDistance 多少（包括大下落），都必须
+    // 走两阶段流程。原代码的 fallDistance 窗口判断在这里是错误的。
     private boolean needSprintCancel() {
         if (mc.player == null) return false;
-        double fd = mc.player.fallDistance;
-        double min = minSprintCancelDistance.get();
-        return fd >= min && fd < 1.5f;
+        return mc.player.isSprinting();
     }
 
     private void attack(Entity target) {
@@ -576,18 +586,20 @@ public class KillAura extends Module {
         // ---- 暴击窗口检查 ----
         if (!canAttackNow()) return;
 
-        // ★ 仅"中下落窗口"走两阶段（停疾跑）
+        // ★ 核心修复：只要在疾跑，就走两阶段（停疾跑 → 下一 tick 攻击）
         if (needSprintCancel()) {
             if (!suppressingInput) {
+                // 第一阶段：抑制输入 + 停止疾跑，本 tick 不发攻击包
                 suppressInputForOneTick();
                 pendingAttackTarget = target;
                 return;
             }
+            // 兜底（理论上不会走到这里，因为第一阶段之后 suppressingInput=true，
+            // 下一 tick 会由 pendingAttackTarget 处理块直接 performAttack）
             mc.player.setSprinting(false);
         }
-        // 微下落（0 < fd < 阈值）、平地（fd == 0）、大下落（fd >= 1.5）→ 直接攻击
-        // 微下落直接攻击能抓住顶头+NoJumpDelay 时 0~0.2 的 1 tick 暴击窗口
 
+        // 非疾跑状态（或 click 模式）：直接攻击
         performAttack(target);
     }
 
@@ -595,13 +607,18 @@ public class KillAura extends Module {
         if (mc.player == null) return;
 
         if (attackMode.get() == AttackMode.Click) {
-            // 模拟真实左键点击：Utils.leftClick() 会处理原版攻击冷却，保证连续每 tick 点击不会过慢
-            // 注意：原版左键攻击距离由原版交互距离决定，模块只负责目标筛选（已含长矛加成）
+            // 模拟真实左键点击：Utils.leftClick() 会处理原版攻击冷却
             Utils.leftClick();
             return;
         }
 
-        // 发包攻击：直接发送攻击包（原有行为）
+        // 发包攻击：直接发送攻击包
+        // 注意：ClientPlayerInteractionManager.attackEntity() 内部会通过
+        // sendSequencedPacket 发送攻击包，并重置本地攻击冷却。
+        // 但它不会执行 Player.attack() 的物理效果（速度削减等），
+        // 所以我们必须确保服务端在收到攻击包时 isSprinting = false，
+        // 从而让服务端也不执行速度削减。这个前提由 needSprintCancel()
+        // 的两阶段流程保证。
         if (mc.interactionManager != null) {
             mc.interactionManager.attackEntity(mc.player, target);
         }
@@ -764,13 +781,10 @@ public class KillAura extends Module {
         double fall = mc.player.fallDistance;
         if (fall > 0.01) {
             if (fall < 0.3) {
-                // 微下落：直接攻击抓住暴击窗口
                 t.append(Text.literal(String.format(" §7| §dMICRO%.2f", fall)));
             } else if (fall < 1.5f) {
-                // 中下落：两阶段（停疾跑）
                 t.append(Text.literal(String.format(" §7| §6WINC%.2f", fall)));
             } else {
-                // 大下落：直接下落攻击
                 String fallTag = fallAttackExecuted ? "§cFALL" : "§eFALL";
                 t.append(Text.literal(String.format(" §7| %s%.1f", fallTag, fall)));
             }
