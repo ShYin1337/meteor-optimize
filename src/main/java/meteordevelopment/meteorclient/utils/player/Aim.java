@@ -12,6 +12,7 @@ import meteordevelopment.meteorclient.utils.PreInit;
 import meteordevelopment.meteorclient.utils.misc.Pool;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
@@ -25,16 +26,6 @@ import java.util.List;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
-/**
- * 高级转头工具：
- * - {@link #rotate} 支持 durationMs 动画 + yawOvershoot 过冲，逐帧平滑过渡
- * - {@link #lookAt} 支持持续跟踪实体/坐标/方块
- * 与 {@link Rotations} 的"发包时静默设置"机制完全独立，互不干扰。
- *
- * <p>注意：本类所有 public static 方法均通过 Orbit 事件总线被反射调用，
- * IDE 的"未使用"警告为误报。所有 {@code mc.player} / {@code mc.world}
- * 访问均在调用前由 {@link #onRender3D} 保证非空，编译器的 NPE 警告同样为误报。</p>
- */
 @SuppressWarnings({"unused", "DataFlowIssue"})
 public class Aim {
     private static final Pool<Rotation> rotationPool = new Pool<>(Rotation::new);
@@ -45,6 +36,9 @@ public class Aim {
     public static float serverYaw;
     public static float serverPitch;
     public static int rotationTimer;
+
+    // ==================== 事件订阅标志 ====================
+    private static boolean subscribed = false;
 
     // ==================== 动画状态 ====================
     private static boolean animating = false;
@@ -66,6 +60,17 @@ public class Aim {
 
     @PreInit
     public static void init() {
+        ensureSubscribed();
+    }
+
+    /**
+     * 确保 Aim 已订阅到 EVENT_BUS。
+     * 如果 @PreInit 未扫描到 Aim 类（例如自定义类路径），外部模块（如 SelfSurround）
+     * 可以在 onActivate 中调用本方法主动订阅，避免"lookAt 不转头"的问题。
+     */
+    public static void ensureSubscribed() {
+        if (subscribed) return;
+        subscribed = true;
         MeteorClient.EVENT_BUS.subscribe(Aim.class);
     }
 
@@ -90,7 +95,7 @@ public class Aim {
         if (!animating) startNextAnimation();
     }
 
-    // ==================== 持续跟踪：实体 ====================
+    // ==================== 持续跟踪 ====================
     public static void lookAt(Entity entity, float smoothFactor) {
         if (entity == null || mc.player == null) return;
 
@@ -134,55 +139,241 @@ public class Aim {
         lookAt(getFaceCenter(pos, face), smoothFactor);
     }
 
+    public static void stopLooking() {
+        trackingEntity = null;
+        trackingPos = null;
+    }
+
+    // ==================== 射线瞄准 ====================
     public static boolean lookAtRaytrace(BlockPos pos, Direction face, float smoothFactor, double maxDist) {
-        if (pos == null || face == null || mc.player == null || mc.world == null) return false;
+        return lookAtRaytrace(pos, face, smoothFactor, maxDist, false);
+    }
 
-        Vec3d eye = mc.player.getEyePos();
-        int points = 16;
-        double step = 1.0 / (points + 1);
-
-        Vec3d bestHit = null;
-        double bestDist = Double.MAX_VALUE;
-
-        for (int i = 1; i <= points; i++) {
-            for (int j = 1; j <= points; j++) {
-                Vec3d sample = switch (face) {
-                    case UP -> new Vec3d(pos.getX() + i * step, pos.getY() + 1, pos.getZ() + j * step);
-                    case DOWN -> new Vec3d(pos.getX() + i * step, pos.getY(), pos.getZ() + j * step);
-                    case NORTH -> new Vec3d(pos.getX() + i * step, pos.getY() + j * step, pos.getZ());
-                    case SOUTH -> new Vec3d(pos.getX() + i * step, pos.getY() + j * step, pos.getZ() + 1);
-                    case WEST -> new Vec3d(pos.getX(), pos.getY() + j * step, pos.getZ() + i * step);
-                    case EAST -> new Vec3d(pos.getX() + 1, pos.getY() + j * step, pos.getZ() + i * step);
-                };
-
-                double dist = eye.distanceTo(sample);
-                if (dist > maxDist) continue;
-
-                RaycastContext ctx = new RaycastContext(eye, sample,
-                    RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player);
-                var hit = mc.world.raycast(ctx);
-                if (hit != null && hit.getType() == HitResult.Type.BLOCK &&
-                    hit.getBlockPos().equals(pos) && hit.getSide() == face) {
-
-                    double hitDist = eye.distanceTo(hit.getPos());
-                    if (hitDist < bestDist) {
-                        bestDist = hitDist;
-                        bestHit = hit.getPos();
-                    }
-                }
-            }
-        }
-
-        if (bestHit != null) {
-            lookAt(bestHit, smoothFactor);
+    public static boolean lookAtRaytrace(BlockPos pos, Direction face, float smoothFactor,
+                                         double maxDist, boolean ignoreWalls) {
+        Vec3d hit = findAimPoint(pos, face, maxDist, ignoreWalls);
+        if (hit != null) {
+            lookAt(hit, smoothFactor);
             return true;
         }
         return false;
     }
 
-    public static void stopLooking() {
-        trackingEntity = null;
-        trackingPos = null;
+    public static Vec3d findAimPoint(BlockPos pos, Direction face, double maxDist, boolean ignoreWalls) {
+        if (pos == null || face == null || mc.player == null || mc.world == null) return null;
+
+        Vec3d eye = mc.player.getEyePos();
+        Box box = new Box(pos);
+
+        if (box.contains(eye)) return null;
+
+        Box unitBox = new Box(0, 0, 0, 1, 1, 1);
+
+        int points = 16;
+        double step = 1.0 / (points + 1);
+        Vec3d bestHit = null;
+        double bestDist = Double.MAX_VALUE;
+
+        for (int i = 1; i <= points; i++) {
+            for (int j = 1; j <= points; j++) {
+                Vec3d sample = getFaceSample(pos, face, i * step, j * step);
+
+                double dist = eye.distanceTo(sample);
+                if (dist > maxDist) continue;
+
+                Vec3d dir = sample.subtract(eye);
+                double len = dir.length();
+                if (len < 1e-6) continue;
+                Vec3d sampleExt = sample.add(dir.multiply(0.05 / len));
+
+                Vec3d hitPos = null;
+
+                if (ignoreWalls) {
+                    BlockHitResult hit = Box.raycast(
+                        List.of(unitBox),
+                        eye, sampleExt, pos
+                    );
+                    if (hit != null && hit.getSide() == face) {
+                        hitPos = hit.getPos();
+                    }
+                } else {
+                    RaycastContext ctx = new RaycastContext(eye, sampleExt,
+                        RaycastContext.ShapeType.COLLIDER,
+                        RaycastContext.FluidHandling.NONE,
+                        mc.player);
+                    BlockHitResult hit = mc.world.raycast(ctx);
+                    if (hit != null && hit.getType() == HitResult.Type.BLOCK
+                        && hit.getBlockPos().equals(pos) && hit.getSide() == face) {
+                        hitPos = hit.getPos();
+                    }
+                }
+
+                if (hitPos != null) {
+                    double hitDist = eye.distanceTo(hitPos);
+                    if (hitDist < bestDist) {
+                        bestDist = hitDist;
+                        bestHit = hitPos;
+                    }
+                }
+            }
+        }
+
+        return bestHit;
+    }
+
+    private static Vec3d getFaceSample(BlockPos pos, Direction face, double u, double v) {
+        return switch (face) {
+            case UP    -> new Vec3d(pos.getX() + u, pos.getY() + 1, pos.getZ() + v);
+            case DOWN  -> new Vec3d(pos.getX() + u, pos.getY(),     pos.getZ() + v);
+            case NORTH -> new Vec3d(pos.getX() + u, pos.getY() + v, pos.getZ());
+            case SOUTH -> new Vec3d(pos.getX() + u, pos.getY() + v, pos.getZ() + 1);
+            case WEST  -> new Vec3d(pos.getX(),     pos.getY() + v, pos.getZ() + u);
+            case EAST  -> new Vec3d(pos.getX() + 1, pos.getY() + v, pos.getZ() + u);
+        };
+    }
+
+    // ==================== 放置瞄准：自动从 6 邻居找支撑方块 ====================
+    public static Vec3d findAimPointForPlacement(BlockPos targetPos, double maxDist, boolean ignoreWalls) {
+        BlockHitResult hit = findPlacementHit(targetPos, maxDist, ignoreWalls);
+        return hit != null ? hit.getPos() : null;
+    }
+
+    /**
+     * 返回可直接传给 {@code interactionManager.interactBlock} 的 BlockHitResult。
+     * 与 findAimPointForPlacement 不同：返回完整 hit 结果（含 blockPos + side），
+     * interactBlock 需要它才能绕过客户端 mc.crosshairTarget 检查，实现真正的穿墙放置。
+     */
+    public static BlockHitResult findPlacementHit(BlockPos targetPos, double maxDist, boolean ignoreWalls) {
+        if (targetPos == null || mc.player == null || mc.world == null) return null;
+
+        Vec3d eye = mc.player.getEyePos();
+        BlockHitResult bestHit = null;
+        double bestDist = Double.MAX_VALUE;
+
+        for (Direction dir : Direction.values()) {
+            BlockPos supportPos = targetPos.offset(dir);
+            if (mc.world.getBlockState(supportPos).isReplaceable()) continue;
+
+            Direction supportFace = dir.getOpposite();
+
+            BlockHitResult hit = findHitOnSupport(supportPos, supportFace, maxDist, ignoreWalls);
+            if (hit != null) {
+                double dist = eye.distanceTo(hit.getPos());
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestHit = hit;
+                }
+            }
+        }
+
+        return bestHit;
+    }
+
+    private static BlockHitResult findHitOnSupport(BlockPos supportPos, Direction face,
+                                                   double maxDist, boolean ignoreWalls) {
+        if (supportPos == null || face == null || mc.player == null || mc.world == null) return null;
+
+        Vec3d eye = mc.player.getEyePos();
+        Box supportBox = new Box(supportPos);
+
+        if (supportBox.contains(eye)) return null;
+
+        int points = 16;
+        double step = 1.0 / (points + 1);
+        BlockHitResult bestHit = null;
+        double bestDist = Double.MAX_VALUE;
+
+        for (int i = 1; i <= points; i++) {
+            for (int j = 1; j <= points; j++) {
+                Vec3d sample = getFaceSample(supportPos, face, i * step, j * step);
+                double dist = eye.distanceTo(sample);
+                if (dist > maxDist) continue;
+
+                Vec3d dir = sample.subtract(eye);
+                double len = dir.length();
+                if (len < 1e-6) continue;
+                Vec3d sampleExt = sample.add(dir.multiply(0.05 / len));
+
+                BlockHitResult hit = null;
+
+                if (ignoreWalls) {
+                    BlockHitResult raw = Box.raycast(
+                        List.of(new Box(0, 0, 0, 1, 1, 1)),
+                        eye, sampleExt, supportPos
+                    );
+                    if (raw != null && raw.getSide() == face) {
+                        hit = raw;
+                    }
+                } else {
+                    RaycastContext ctx = new RaycastContext(eye, sampleExt,
+                        RaycastContext.ShapeType.COLLIDER,
+                        RaycastContext.FluidHandling.NONE,
+                        mc.player);
+                    BlockHitResult raw = mc.world.raycast(ctx);
+                    if (raw != null && raw.getType() == HitResult.Type.BLOCK
+                        && raw.getBlockPos().equals(supportPos)
+                        && raw.getSide() == face) {
+                        hit = raw;
+                    }
+                }
+
+                if (hit != null) {
+                    double hitDist = eye.distanceTo(hit.getPos());
+                    if (hitDist < bestDist) {
+                        bestDist = hitDist;
+                        bestHit = hit;
+                    }
+                }
+            }
+        }
+
+        return bestHit;
+    }
+
+    // ==================== 转头过程提前判定 ====================
+    /**
+     * 检查玩家【当前实际视线】（mc.player.getYaw/getPitch）是否已经指向指定支撑面。
+     *
+     * 用于转头过程中的提前放置判定：
+     *   转头时不必等转到精确 aimPoint，只要当前视线 raycast 能命中目标支撑面，
+     *   就可以直接放置。
+     */
+    public static boolean isLookingAtSupport(BlockPos supportPos, Direction face,
+                                             double maxDist, boolean ignoreWalls) {
+        if (supportPos == null || face == null || mc.player == null || mc.world == null) return false;
+
+        Vec3d eye = mc.player.getEyePos();
+        Vec3d dir = viewDirection(mc.player.getPitch(), mc.player.getYaw());
+        if (dir.lengthSquared() < 1e-6) return false;
+
+        double targetDist = eye.distanceTo(supportPos.toCenterPos());
+        double endDist = Math.min(maxDist + 1.0, targetDist + 1.0);
+        Vec3d end = eye.add(dir.multiply(endDist));
+
+        if (ignoreWalls) {
+            BlockHitResult hit = Box.raycast(
+                List.of(new Box(0, 0, 0, 1, 1, 1)),
+                eye, end, supportPos
+            );
+            return hit != null && hit.getSide() == face;
+        } else {
+            RaycastContext ctx = new RaycastContext(eye, end,
+                RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,
+                mc.player);
+            BlockHitResult hit = mc.world.raycast(ctx);
+            return hit != null && hit.getType() == HitResult.Type.BLOCK
+                && hit.getBlockPos().equals(supportPos)
+                && hit.getSide() == face;
+        }
+    }
+
+    /** 从 yaw/pitch 算视线方向单位向量（与 MC 内部 look 向量一致） */
+    private static Vec3d viewDirection(float pitch, float yaw) {
+        float yRad = (float) Math.toRadians(yaw);
+        float pRad = (float) Math.toRadians(pitch);
+        double cosP = Math.cos(pRad);
+        return new Vec3d(-Math.sin(yRad) * cosP, -Math.sin(pRad), Math.cos(yRad) * cosP);
     }
 
     // ==================== 工具方法 ====================
@@ -386,7 +577,6 @@ public class Aim {
         return from + diff * t;
     }
 
-    // ==================== 内部类 ====================
     private static class Rotation {
         public double yaw, pitch;
         public int priority;

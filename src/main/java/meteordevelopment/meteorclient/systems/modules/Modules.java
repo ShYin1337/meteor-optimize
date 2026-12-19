@@ -404,6 +404,7 @@ public class Modules extends System<Modules> {
         add(new BowAimbot());
         add(new BowSpam());
         add(new Burrow());
+        add(new Cobweb());
         add(new Criticals());
         add(new CrystalAura());
         add(new FireworkMace());
@@ -414,6 +415,7 @@ public class Modules extends System<Modules> {
         add(new Offhand());
         add(new Quiver());
         add(new RocketsLauncher());
+        add(new SelfSurround());
         add(new SelfTrap());
         add(new SelfWeb());
         add(new Surround());
