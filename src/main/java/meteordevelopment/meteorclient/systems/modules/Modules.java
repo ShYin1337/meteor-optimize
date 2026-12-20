@@ -413,12 +413,10 @@ public class Modules extends System<Modules> {
         add(new KillAura());
         add(new KillEffects());
         add(new Offhand());
+        add(new PearlPhase());
         add(new Quiver());
         add(new RocketsLauncher());
         add(new SelfSurround());
-        add(new SelfTrap());
-        add(new SelfWeb());
-        add(new Surround());
         add(new WPCatch());
     }
 

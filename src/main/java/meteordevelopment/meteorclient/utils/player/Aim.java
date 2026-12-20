@@ -28,41 +28,50 @@ import java.util.List;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 @SuppressWarnings({"unused", "DataFlowIssue"})
+/**
+ * Aim 类 - 用于处理游戏中的瞄准和旋转功能
+ * 包括静默瞄准、平滑跟踪、射线检测等多种瞄准机制
+ */
 public class Aim {
+    // 旋转对象池，用于重用 Rotation 对象，减少内存分配
     private static final Pool<Rotation> rotationPool = new Pool<>(Rotation::new);
+    // 存储待处理的旋转任务列表
     private static final List<Rotation> rotations = new ArrayList<>();
 
-    public static boolean rotating = false;
-    public static boolean clientSideRotating = false;
-    public static float serverYaw;
-    public static float serverPitch;
-    public static int rotationTimer;
+
+
+    // 旋转状态标志
+    public static boolean rotating = false;          // 是否正在旋转
+    public static boolean clientSideRotating = false; // 是否为客户端旋转
+    public static float serverYaw;                   // 服务端偏航角
+    public static float serverPitch;                 // 服务端俯仰角
+    public static int rotationTimer;                 // 旋转计时器
 
     // ==================== 事件订阅标志 ====================
-    private static boolean subscribed = false;
+    private static boolean subscribed = false;       // 是否已订阅事件
 
     // ==================== 动画状态 ====================
-    private static boolean animating = false;
-    private static long animStartTime;
-    private static long animDuration;
-    private static float animStartYaw, animStartPitch;
-    private static float animTargetYaw, animTargetPitch;
-    private static boolean animClientSide;
-    private static Runnable animCallback;
+    private static boolean animating = false;        // 是否正在执行动画
+    private static long animStartTime;               // 动画开始时间
+    private static long animDuration;                // 动画持续时间
+    private static float animStartYaw, animStartPitch; // 动画起始角度
+    private static float animTargetYaw, animTargetPitch; // 动画目标角度
+    private static boolean animClientSide;           // 是否为客户端动画
+    private static Runnable animCallback;            // 动画完成回调
 
     // ==================== 持续跟踪状态 ====================
-    private static Entity trackingEntity;
-    private static float trackingSmoothFactor;
-    private static Vec3d trackingPos;
-    private static float trackingSmoothFactorPos;
-    private static float trackingCurrentYaw, trackingCurrentPitch;
+    private static Entity trackingEntity;            // 正在跟踪的实体
+    private static float trackingSmoothFactor;       // 跟踪平滑因子
+    private static Vec3d trackingPos;                // 跟踪的目标位置
+    private static float trackingSmoothFactorPos;    // 位置跟踪平滑因子
+    private static float trackingCurrentYaw, trackingCurrentPitch; // 当前跟踪角度
 
     // ==================== 静默转头状态 ====================
-    private static boolean silentActive = false;
-    private static float silentYaw, silentPitch;
+    private static boolean silentActive = false;     // 静默瞄准是否激活
+    private static float silentYaw, silentPitch;     // 静默瞄准的目标角度
 
     // freelook 相机视角（静默期间跟随鼠标）
-    private static float cameraYaw, cameraPitch;
+    private static float cameraYaw, cameraPitch;     // 相机当前角度
     // 上次写入 mc.player 的 yaw/pitch，用于反推鼠标 delta
     private static float lastAppliedYaw, lastAppliedPitch;
 
@@ -70,13 +79,22 @@ public class Aim {
     // 收敛完成后 silentActive 才真正变 false
     private static boolean returning = false;
 
+    /**
+     * 私有构造函数，防止实例化
+     */
     private Aim() {}
 
+    /**
+     * 初始化方法，确保已订阅必要的事件
+     */
     @PreInit
     public static void init() {
         ensureSubscribed();
     }
 
+    /**
+     * 确保已订阅事件总线
+     */
     public static void ensureSubscribed() {
         if (subscribed) return;
         subscribed = true;
@@ -85,6 +103,10 @@ public class Aim {
 
     // ==================== 静默转头 API ====================
 
+    /**
+     * 检查静默瞄准是否启用
+     * @return 如果启用静默瞄准返回 true，否则返回 false
+     */
     private static boolean isSilentEnabled() {
         Config config = Config.get();
         return config != null && config.silentAim.get();
