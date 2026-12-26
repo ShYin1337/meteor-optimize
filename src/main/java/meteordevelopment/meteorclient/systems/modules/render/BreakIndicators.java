@@ -553,4 +553,14 @@ public class BreakIndicators extends Module {
     public String getInfoString() {
         return "Tracking: " + trackedBlocks.size();
     }
+
+    /**
+     * 判断指定位置是否处于 "Instant" 状态（被快速破坏并放置）。
+     * 通常意味着对手正在用 PacketMine / 秒破手段处理这个方块。
+     */
+    public boolean isInstant(BlockPos pos) {
+        if (pos == null) return false;
+        BreakState state = trackedBlocks.get(pos);
+        return state != null && "Instant".equals(state.specialState);
+    }
 }

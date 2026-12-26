@@ -12,10 +12,11 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import meteordevelopment.meteorclient.systems.modules.movement.GrimLagBack;
+import meteordevelopment.meteorclient.systems.modules.render.BreakIndicators;
 import meteordevelopment.meteorclient.utils.player.Aim;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.SurroundUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -35,12 +36,9 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import org.jspecify.annotations.NonNull;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.*;
 
 public class SelfSurround extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -111,14 +109,20 @@ public class SelfSurround extends Module {
 
     private boolean guiInteractedThisTick = false;
 
-    /** 我们自己调用 swingHand 后的宽限 tick 数，用于区分自己的 swing 与外部攻击 swing */
-    private int selfSwingTicks = 0;
+    /** 每个目标方块最多允许的支架方块数量（递归深度上限） */
+    private static final int MAX_SUPPORT_DEPTH = 3;
 
-    /** ★ 新增：用于追踪玩家主动跳跃，以及脚底紧急修复状态 */
-    private int jumpCooldownTicks = 0;
-    private boolean emergencyFixingFeet = false;
-    private int emergencyFixTimer = 0;
-    private static final int MAX_EMERGENCY_TICKS = 16;
+    /** 玩家占据格子的 y 范围（用于优先级分类），每 tick 更新一次 */
+    private int playerMinY = Integer.MAX_VALUE;
+    private int playerMaxY = Integer.MIN_VALUE;
+
+    // ==================== per-tick 缓存 ====================
+    private final Map<BlockPos, Boolean> hasSupportCache = new HashMap<>();
+    private final Map<BlockPos, Boolean> isPlaceableCache = new HashMap<>();
+    private final Map<BlockPos, BlockHitResult> hitCache = new HashMap<>();
+    private final Map<BlockPos, List<BlockPos>> chainCache = new HashMap<>();
+    private Set<BlockPos> occupiedCache = null;
+    private int cacheTick = -1;
 
     public SelfSurround() {
         super(Categories.Combat, "self-surround",
@@ -138,6 +142,11 @@ public class SelfSurround extends Module {
             return;
         }
 
+        BreakIndicators bi = Modules.get().get(BreakIndicators.class);
+        if (bi == null || !bi.isActive()) {
+            warning("BreakIndicators is not active; Instant-state filtering is disabled.");
+        }
+
         stage = Stage.SURROUND_ROTATING;
     }
 
@@ -145,11 +154,6 @@ public class SelfSurround extends Module {
     public void onDeactivate() {
         swapBack();
         Aim.stopLooking();
-        // 确保关闭时解除 GrimLagBack
-        GrimLagBack grimLagBack = Modules.get().get(GrimLagBack.class);
-        if (grimLagBack != null && grimLagBack.isActive()) {
-            grimLagBack.toggle();
-        }
         reset();
     }
 
@@ -163,10 +167,15 @@ public class SelfSurround extends Module {
         surroundTargetSlot = -1;
         surroundRotateTimer = 0;
         guiInteractedThisTick = false;
-        selfSwingTicks = 0;
-        jumpCooldownTicks = 0;
-        emergencyFixingFeet = false;
-        emergencyFixTimer = 0;
+        playerMinY = Integer.MAX_VALUE;
+        playerMaxY = Integer.MIN_VALUE;
+
+        hasSupportCache.clear();
+        isPlaceableCache.clear();
+        hitCache.clear();
+        chainCache.clear();
+        occupiedCache = null;
+        cacheTick = -1;
     }
 
     private void swapBack() {
@@ -185,6 +194,76 @@ public class SelfSurround extends Module {
         if (cur != targetSlot) {
             mc.player.getInventory().setSelectedSlot(targetSlot);
         }
+    }
+
+    // ==================== 缓存管理 ====================
+    private void ensureCacheFresh() {
+        if (mc.player == null) return;
+        int tick = mc.player.age;
+        if (tick != cacheTick) {
+            hasSupportCache.clear();
+            isPlaceableCache.clear();
+            hitCache.clear();
+            chainCache.clear();
+            occupiedCache = null;
+            cacheTick = tick;
+        }
+    }
+
+    private Set<BlockPos> getOccupiedCached() {
+        ensureCacheFresh();
+        if (occupiedCache == null) {
+            occupiedCache = SurroundUtils.getPlayerOccupiedPositions();
+        }
+        return occupiedCache;
+    }
+
+    private boolean hasSupportCached(BlockPos pos) {
+        ensureCacheFresh();
+        Boolean cached = hasSupportCache.get(pos);
+        if (cached != null) return cached;
+        boolean result = hasSupport(pos);
+        hasSupportCache.put(pos, result);
+        return result;
+    }
+
+    private boolean isPlaceableCached(BlockPos pos) {
+        ensureCacheFresh();
+        Boolean cached = isPlaceableCache.get(pos);
+        if (cached != null) return cached;
+        boolean result = isPlaceable(pos);
+        isPlaceableCache.put(pos, result);
+        return result;
+    }
+
+    private BlockHitResult findPlacementHitCached(BlockPos pos) {
+        ensureCacheFresh();
+        if (hitCache.containsKey(pos)) return hitCache.get(pos);
+        BlockHitResult hit = Aim.findPlacementHit(pos, interactRange.get(), ignoreWalls.get());
+        hitCache.put(pos, hit);
+        return hit;
+    }
+
+    private List<BlockPos> findPlacementChainCached(BlockPos target, int priority) {
+        ensureCacheFresh();
+        if (chainCache.containsKey(target)) return chainCache.get(target);
+        Set<BlockPos> occupied = getOccupiedCached();
+        List<BlockPos> chain = findPlacementChain(target, occupied, new HashSet<>(), 0, priority);
+        chainCache.put(target, chain);
+        return chain;
+    }
+
+    // ==================== 玩家 y 范围 ====================
+    private void updatePlayerYRange() {
+        Set<BlockPos> occupied = getOccupiedCached();
+        int minY = Integer.MAX_VALUE;
+        int maxY = Integer.MIN_VALUE;
+        for (BlockPos p : occupied) {
+            if (p.getY() < minY) minY = p.getY();
+            if (p.getY() > maxY) maxY = p.getY();
+        }
+        playerMinY = minY;
+        playerMaxY = maxY;
     }
 
     // ==================== 鼠标事件订阅 ====================
@@ -240,10 +319,6 @@ public class SelfSurround extends Module {
             || state.getBlock() instanceof ButtonBlock;
     }
 
-    /**
-     * 1.21.11：mc.player.input 是 Input 类型，真正的 PlayerInput 是它的字段。
-     * PlayerInputC2SPacket 直接接收 PlayerInput 对象。
-     */
     private void sendSneakingPacket(boolean sneaking) {
         if (mc.player == null || mc.getNetworkHandler() == null) return;
 
@@ -276,9 +351,6 @@ public class SelfSurround extends Module {
         mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
         mc.player.swingHand(Hand.MAIN_HAND);
 
-        // ★ 标记：这是我们自己触发的 swing，接下来 4 tick 内忽略 handSwinging 攻击检测
-        selfSwingTicks = 4;
-
         if (needSneak) {
             sendSneakingPacket(false);
         }
@@ -290,22 +362,19 @@ public class SelfSurround extends Module {
         if (mc.player == null || mc.world == null) return;
         if (stage == Stage.IDLE || stage == Stage.FINISHING) return;
 
-        // ★ 新增：检测主动跳跃与脚底被破坏的情况，并管理 GrimLagBack
-        checkFeetStatus();
-
-        // 挖掘中不放置
+        // 实时阻挡动作进行中的情况（物理按键 + MC 状态双保险）：
+        //   - 挖掘中（isBreakingBlock）
+        //   - 攻击中（attackKey 物理按键）
+        //   - 使用物品/交互中（useKey 物理按键 + isUsingItem 状态）
+        // useKey/attackKey 反映键盘物理状态，与 tick 顺序无关 →
+        // 玩家按下右键那一瞬间就是 true，TickEvent.Pre 时也能立刻看到，避免与"本 tick 开始使用物品"冲突。
+        // 这些 flag 一旦变 false，下一 tick 立即可以放置。
+        // 不再检查 handSwinging —— 它只是 6-tick 动画状态，不代表动作进行中。
         if (mc.interactionManager != null && mc.interactionManager.isBreakingBlock()) return;
-        // 原版攻击中不放置
         if (mc.options.attackKey.isPressed()) return;
-        // 外部攻击检测：消耗自己的 swing 宽限期后再看 handSwinging
-        if (selfSwingTicks > 0) {
-            selfSwingTicks--;
-        } else if (mc.player.handSwinging) {
-            return;
-        }
-        // 使用物品中不放置
+        if (mc.options.useKey.isPressed()) return;
         if (mc.player.isUsingItem()) return;
-        // GUI 点击的 tick 不放置
+
         if (guiInteractedThisTick) {
             guiInteractedThisTick = false;
             return;
@@ -321,68 +390,66 @@ public class SelfSurround extends Module {
         }
     }
 
-    // ==================== 脚底状态检测与 GrimLagBack 管理 ====================
-    private void checkFeetStatus() {
-        if (mc.player == null || mc.world == null || mc.options == null) return;
+    // ==================== 递归放置链搜索 ====================
+    private List<BlockPos> findPlacementChain(BlockPos target, Set<BlockPos> playerOccupied,
+                                              Set<BlockPos> visited, int depth,
+                                              int targetPriority) {
+        if (depth > MAX_SUPPORT_DEPTH) return null;
+        if (target == null) return null;
+        if (playerOccupied.contains(target)) return null;
+        if (visited.contains(target)) return null;
+        if (!isPlaceableCached(target)) return null;
 
-        // 1. 处理主动跳跃冷却 (16 ticks)
-        if (mc.options.jumpKey.isPressed()) {
-            jumpCooldownTicks = 16;
-        } else if (jumpCooldownTicks > 0) {
-            jumpCooldownTicks--;
+        if (hasSupportCached(target)) {
+            BlockHitResult hit = findPlacementHitCached(target);
+            if (hit != null) {
+                List<BlockPos> chain = new ArrayList<>(1);
+                chain.add(target);
+                return chain;
+            }
         }
 
-        // 2. 检测脚下是否变成了空气方块
-        BlockPos footPos = mc.player.getBlockPos().down();
-        BlockState footState = mc.world.getBlockState(footPos);
-        boolean isFootAir = footState.isReplaceable() || footState.isAir();
+        Set<BlockPos> localVisited = new HashSet<>(visited);
+        localVisited.add(target);
 
-        GrimLagBack grimLagBack = Modules.get().get(GrimLagBack.class);
+        List<BlockPos> bestChain = null;
+        int bestSize = Integer.MAX_VALUE;
 
-        if (isFootAir) {
-            // 如果是主动跳跃冷却期内，不触发紧急修复
-            if (jumpCooldownTicks > 0) {
-                emergencyFixingFeet = false;
-                return;
+        for (Direction dir : Direction.values()) {
+            BlockPos supp = target.offset(dir);
+
+            if (playerOccupied.contains(supp)) continue;
+            if (localVisited.contains(supp)) continue;
+            if (!isPlaceableCached(supp)) continue;
+
+            int suppPriority = getTargetPriority(supp, playerMinY, playerMaxY);
+            if (suppPriority > targetPriority) continue;
+
+            List<BlockPos> subChain = findPlacementChain(supp, playerOccupied, localVisited,
+                depth + 1, suppPriority);
+            if (subChain == null) continue;
+
+            int size = subChain.size() + 1;
+            if (size < bestSize) {
+                bestSize = size;
+                bestChain = new ArrayList<>(size);
+                bestChain.addAll(subChain);
+                bestChain.add(target);
             }
-
-            // ★ 检查是否有任何移动输入 (前后左右跳跃潜行)
-            PlayerInput input = mc.player.input.playerInput;
-            boolean hasMovementInput = input.forward() || input.backward() || input.left() || input.right() || input.jump() || input.sneak();
-
-            // ★ 没有移动输入，开启 GrimLagBack
-            if (!hasMovementInput) {
-                if (grimLagBack != null && !grimLagBack.isActive()) {
-                    grimLagBack.toggle();
-                }
-                emergencyFixingFeet = true;
-                emergencyFixTimer++;
-            }
-
-            // ★ 如果超过 16 tick 还没补好，强制恢复移动包（关闭 GrimLagBack）
-            if (emergencyFixTimer > MAX_EMERGENCY_TICKS) {
-                if (grimLagBack != null && grimLagBack.isActive()) {
-                    grimLagBack.toggle();
-                }
-                emergencyFixingFeet = false; // 放弃紧急修复状态，恢复正常逻辑
-            }
-        } else {
-            // ★ 脚下方块补充回来了，关闭 GrimLagBack，恢复发送移动包
-            if (grimLagBack != null && grimLagBack.isActive()) {
-                grimLagBack.toggle();
-            }
-            emergencyFixingFeet = false;
-            emergencyFixTimer = 0;
         }
+
+        return bestChain;
     }
 
-    // ==================== Surround ====================
+    // ==================== Surround 主循环 ====================
     private void handleSurroundRotating() {
         if (mc.player == null) return;
-        if (onlyOnGround.get() && !mc.player.isOnGround() && !emergencyFixingFeet) {
+        if (onlyOnGround.get() && !mc.player.isOnGround()) {
             Aim.stopLooking();
             return;
         }
+
+        updatePlayerYRange();
 
         Set<BlockPos> required = getRequiredPositions();
         if (required.isEmpty()) {
@@ -393,44 +460,24 @@ public class SelfSurround extends Module {
         if (surroundTarget != null) {
             surroundRotateTimer++;
 
-            boolean stillValid = required.contains(surroundTarget) && isPlaceable(surroundTarget);
+            boolean stillValid = isPlaceableCached(surroundTarget);
 
-            // 如果原本的目标失效了，检查它是否变成了支撑方块（即它周围是否还有需要放置且没有支撑的目标）
-            if (!stillValid && !required.contains(surroundTarget)) {
-                for (Direction dir : Direction.values()) {
-                    BlockPos neighbor = surroundTarget.offset(dir);
-                    if (required.contains(neighbor) && !hasSupport(neighbor) && isPlaceable(neighbor)) {
-                        stillValid = true;
-                        break;
-                    }
-                }
-            }
-
-            // ★ 紧急修复打断：如果正在紧急修复脚下，且当前目标不是脚下，立刻放弃当前目标
-            if (emergencyFixingFeet && !surroundTarget.equals(mc.player.getBlockPos().down())) {
-                stillValid = false;
+            if (stillValid && !required.contains(surroundTarget)) {
+                stillValid = isNeededSupport(surroundTarget, required);
             }
 
             if (stillValid) {
-                BlockHitResult hit = Aim.findPlacementHit(
-                    surroundTarget, interactRange.get(), ignoreWalls.get()
-                );
+                BlockHitResult hit = findPlacementHitCached(surroundTarget);
 
                 if (hit != null) {
                     surroundHit = hit;
 
-                    boolean canPlace = Aim.isLookingAtSupport(
+                    // isAimedAt（便宜）优先 → 命中时短路，省掉 isLookingAtSupport 的 raycast
+                    boolean canPlace = isAimedAt(hit.getPos())
+                        || surroundRotateTimer > getTurnTimeout()
+                        || Aim.isLookingAtSupport(
                         hit.getBlockPos(), hit.getSide(),
-                        interactRange.get(), ignoreWalls.get())
-                        || isAimedAt(hit.getPos())
-                        || surroundRotateTimer > getTurnTimeout();
-
-                    // ★ 紧急修复时无视转头超时，只要瞄准就立刻放
-                    if (emergencyFixingFeet) {
-                        canPlace = isAimedAt(hit.getPos()) || Aim.isLookingAtSupport(
-                            hit.getBlockPos(), hit.getSide(),
-                            interactRange.get(), ignoreWalls.get());
-                    }
+                        interactRange.get(), ignoreWalls.get());
 
                     if (canPlace) {
                         placeSurroundBlock();
@@ -468,9 +515,37 @@ public class SelfSurround extends Module {
         }
     }
 
+    private boolean isNeededSupport(BlockPos pos, Set<BlockPos> required) {
+        for (Direction dir : Direction.values()) {
+            BlockPos neighbor = pos.offset(dir);
+            if (required.contains(neighbor) && !hasSupportCached(neighbor)) {
+                return true;
+            }
+        }
+
+        for (BlockPos req : required) {
+            if (!isPlaceableCached(req)) continue;
+            int reqPriority = getTargetPriority(req, playerMinY, playerMaxY);
+            List<BlockPos> chain = findPlacementChainCached(req, reqPriority);
+            if (chain != null && chain.contains(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void placeSurroundBlock() {
         if (mc.player == null || surroundTarget == null
             || surroundTargetSlot < 0 || surroundHit == null) {
+            stage = Stage.SURROUND_ROTATING;
+            return;
+        }
+
+        BreakIndicators breakIndicators = Modules.get().get(BreakIndicators.class);
+        if (breakIndicators != null && breakIndicators.isInstant(surroundTarget)) {
+            surroundTarget = null;
+            surroundHit = null;
+            surroundRotateTimer = 0;
             stage = Stage.SURROUND_ROTATING;
             return;
         }
@@ -489,8 +564,7 @@ public class SelfSurround extends Module {
             surroundTargetSlot = -1;
             surroundRotateTimer = 0;
             stage = Stage.SURROUND_ROTATING;
-            // ★ 紧急修复时强制无延迟放置
-            timer = emergencyFixingFeet ? 0 : placeDelay.get();
+            timer = placeDelay.get();
             return;
         }
 
@@ -501,56 +575,16 @@ public class SelfSurround extends Module {
     }
 
     // ==================== 自围位置计算 ====================
-    private static final Direction[] HORIZONTAL = {
-        Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST
-    };
-
     private Set<BlockPos> getRequiredPositions() {
         Set<BlockPos> required = new HashSet<>();
-        if (mc.player == null || mc.world == null) return required;
+        if (mc.world == null) return required;
 
-        Box box = mc.player.getBoundingBox();
-        int minX = MathHelper.floor(box.minX + 1e-4);
-        int maxX = MathHelper.floor(box.maxX - 1e-4);
-        int minZ = MathHelper.floor(box.minZ + 1e-4);
-        int maxZ = MathHelper.floor(box.maxZ - 1e-4);
-        int footY = MathHelper.floor(box.minY + 1e-4);
-
-        Set<BlockPos> occupied = new HashSet<>();
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                occupied.add(new BlockPos(x, footY, z));
-                occupied.add(new BlockPos(x, footY + 1, z));
+        Set<BlockPos> canSurround = SurroundUtils.getCanSurroundPositions();
+        for (BlockPos pos : canSurround) {
+            if (mc.world.getBlockState(pos).isReplaceable()) {
+                required.add(pos);
             }
         }
-
-        for (BlockPos pos : occupied) {
-            for (Direction dir : HORIZONTAL) {
-                BlockPos neighbor = pos.offset(dir);
-                if (!occupied.contains(neighbor)) {
-                    required.add(neighbor);
-                }
-            }
-        }
-
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                BlockPos foot = new BlockPos(x, footY - 1, z);
-                if (mc.world.getBlockState(foot).isReplaceable() && hasSupport(foot)) {
-                    required.add(foot);
-                }
-            }
-        }
-
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                BlockPos headAbove = new BlockPos(x, footY + 2, z);
-                if (mc.world.getBlockState(headAbove).isReplaceable() && hasSupport(headAbove)) {
-                    required.add(headAbove);
-                }
-            }
-        }
-
         return required;
     }
 
@@ -564,80 +598,80 @@ public class SelfSurround extends Module {
         return false;
     }
 
-    /**
-     * ★ 核心修改：寻找最佳放置目标，包含寻找支撑方块的逻辑。
-     * 如果目标位置没有支撑面，会尝试在它周围的6个方向寻找可以放置的支撑方块。
-     * 只要找到一个支撑方块，就会立即返回它，取消其他搜索。
-     */
+    // ==================== 目标优先级 ====================
+    private int getTargetPriority(BlockPos pos, int minY, int maxY) {
+        int y = pos.getY();
+        if (y <= minY - 1) return 1;   // 脚底
+        if (y == minY)      return 2;   // 脚周围
+        if (y >= maxY + 1)  return 3;   // 头顶
+        return 4;                       // 胸部周围
+    }
+
+    // ==================== 最佳放置目标 ====================
     private BlockPos findBestSurroundTarget(Set<BlockPos> required) {
         if (mc.player == null || required.isEmpty()) return null;
 
-        // 获取玩家自身占据的所有方块位置，防止把支撑方块放在玩家体内
-        Set<BlockPos> playerOccupied = new HashSet<>();
-        Box pBox = mc.player.getBoundingBox();
-        int pMinX = MathHelper.floor(pBox.minX + 1e-4);
-        int pMaxX = MathHelper.floor(pBox.maxX - 1e-4);
-        int pMinZ = MathHelper.floor(pBox.minZ + 1e-4);
-        int pMaxZ = MathHelper.floor(pBox.maxZ - 1e-4);
-        int pFootY = MathHelper.floor(pBox.minY + 1e-4);
-        for (int x = pMinX; x <= pMaxX; x++) {
-            for (int z = pMinZ; z <= pMaxZ; z++) {
-                playerOccupied.add(new BlockPos(x, pFootY, z));
-                playerOccupied.add(new BlockPos(x, pFootY + 1, z));
+        Vec3d eye = mc.player.getEyePos();
+        List<BlockPos> candidates = getBlockPos(required);
+
+        BlockPos bestPlacePos = null;
+        BlockHitResult bestHit = null;
+        int bestPriority = Integer.MAX_VALUE;
+        int bestChainSize = Integer.MAX_VALUE;
+        double bestAimDist = Double.MAX_VALUE;
+
+        for (BlockPos target : candidates) {
+            if (!isPlaceableCached(target)) continue;
+
+            int priority = getTargetPriority(target, playerMinY, playerMaxY);
+
+            if (bestPlacePos != null && priority > bestPriority) break;
+
+            List<BlockPos> chain = findPlacementChainCached(target, priority);
+            if (chain == null || chain.isEmpty()) continue;
+
+            BlockPos placePos = chain.getFirst();
+            BlockHitResult hit = findPlacementHitCached(placePos);
+            if (hit == null) continue;
+
+            int chainSize = chain.size();
+            double aimDist = eye.distanceTo(hit.getPos());
+
+            boolean better = bestPlacePos == null || priority < bestPriority
+                || chainSize < bestChainSize
+                || (chainSize == bestChainSize && aimDist < bestAimDist);
+
+            if (better) {
+                bestPlacePos = placePos;
+                bestHit = hit;
+                bestPriority = priority;
+                bestChainSize = chainSize;
+                bestAimDist = aimDist;
             }
         }
 
-        Vec3d playerPos = mc.player.getEntityPos();
-        List<BlockPos> candidates = new ArrayList<>(required);
-        candidates.sort(Comparator.comparingDouble(p -> p.toCenterPos().squaredDistanceTo(playerPos)));
-
-        // ★ 紧急修复最高优先级：如果脚下需要修复，直接返回脚下方块
-        if (emergencyFixingFeet) {
-            BlockPos footPos = mc.player.getBlockPos().down();
-            if (candidates.contains(footPos)) {
-                // 尝试找到脚下方块的放置点
-                BlockHitResult hit = Aim.findPlacementHit(footPos, interactRange.get(), ignoreWalls.get());
-                if (hit != null) {
-                    surroundHit = hit;
-                    return footPos;
-                }
-            }
-        }
-
-        for (BlockPos pos : candidates) {
-            if (!isPlaceable(pos)) continue;
-
-            // 1. 优先尝试直接放置（如果它本身有支撑面）
-            if (hasSupport(pos)) {
-                BlockHitResult hit = Aim.findPlacementHit(pos, interactRange.get(), ignoreWalls.get());
-                if (hit != null) {
-                    surroundHit = hit;
-                    return pos;
-                }
-            }
-
-            // 2. 如果没有支撑面，尝试在周围6个方向放置支撑方块
-            for (Direction dir : Direction.values()) {
-                BlockPos supportPos = pos.offset(dir);
-
-                // 支撑方块不能是玩家自身占据的位置（防止把方块塞进玩家身体里）
-                if (playerOccupied.contains(supportPos)) continue;
-
-                // 支撑方块不能是已经需要放置的位置（避免互相依赖）
-                if (required.contains(supportPos)) continue;
-
-                // 支撑方块必须是可放置的，并且它自己要有支撑面（不能也是悬空的）
-                if (isPlaceable(supportPos) && hasSupport(supportPos)) {
-                    BlockHitResult supportHit = Aim.findPlacementHit(supportPos, interactRange.get(), ignoreWalls.get());
-                    if (supportHit != null) {
-                        // 找到了一个可放置的支撑方块！立即返回它，取消其他尝试
-                        surroundHit = supportHit;
-                        return supportPos;
-                    }
-                }
-            }
+        if (bestPlacePos != null) {
+            surroundHit = bestHit;
+            return bestPlacePos;
         }
         return null;
+    }
+
+    private @NonNull List<BlockPos> getBlockPos(Set<BlockPos> required) {
+        if (mc.player == null) return Collections.emptyList();
+        final Vec3d playerPos = mc.player.getEntityPos();
+
+        List<BlockPos> candidates = new ArrayList<>(required);
+        candidates.sort((a, b) -> {
+            int pa = getTargetPriority(a, playerMinY, playerMaxY);
+            int pb = getTargetPriority(b, playerMinY, playerMaxY);
+            if (pa != pb) return Integer.compare(pa, pb);
+            return Double.compare(
+                a.toCenterPos().squaredDistanceTo(playerPos),
+                b.toCenterPos().squaredDistanceTo(playerPos)
+            );
+        });
+        return candidates;
     }
 
     private boolean isPlaceable(BlockPos pos) {
@@ -648,7 +682,11 @@ public class SelfSurround extends Module {
     private boolean isPlaceable(BlockPos pos, Vec3d eye) {
         if (mc.world == null || mc.player == null) return false;
 
-        if (eye.distanceTo(pos.toCenterPos()) > interactRange.get()) return false;
+        BreakIndicators breakIndicators = Modules.get().get(BreakIndicators.class);
+        if (breakIndicators != null && breakIndicators.isInstant(pos)) return false;
+
+        // ★ 改用 AABB 最近点距离（原版语义）
+        if (SurroundUtils.isWithinReach(eye, pos, interactRange.get())) return false;
 
         BlockState state = mc.world.getBlockState(pos);
         if (!state.isReplaceable()) return false;
@@ -657,10 +695,7 @@ public class SelfSurround extends Module {
         List<Entity> blockingEntities = mc.world.getOtherEntities(mc.player, box, entity ->
             !(entity instanceof ItemEntity) && !(entity instanceof ExperienceOrbEntity)
         );
-        if (!blockingEntities.isEmpty()) return false;
-
-        // 这里只检查是否可替换和距离，不强制要求有支撑面，因为支撑面的问题在 findBestSurroundTarget 中处理了
-        return true;
+        return blockingEntities.isEmpty();
     }
 
     // ==================== 朝向判定 ====================

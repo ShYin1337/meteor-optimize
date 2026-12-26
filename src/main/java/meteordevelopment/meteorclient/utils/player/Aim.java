@@ -23,22 +23,24 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 @SuppressWarnings({"unused", "DataFlowIssue"})
-/**
- * Aim 类 - 用于处理游戏中的瞄准和旋转功能
- * 包括静默瞄准、平滑跟踪、射线检测等多种瞄准机制
- */
 public class Aim {
     // 旋转对象池，用于重用 Rotation 对象，减少内存分配
     private static final Pool<Rotation> rotationPool = new Pool<>(Rotation::new);
     // 存储待处理的旋转任务列表
     private static final List<Rotation> rotations = new ArrayList<>();
 
-
+    // ==================== 实体瞄准点 per-tick 缓存 ====================
+    // processTracking 在 Render3DEvent（每帧）跑，同 tick 内多次调用共享缓存结果，
+    // 避免 1536 次/帧 的遮挡采样 raycast 风暴。
+    private static final Map<Entity, Vec3d> entityAimPointCache = new HashMap<>();
+    private static int entityAimPointCacheTick = -1;
 
     // 旋转状态标志
     public static boolean rotating = false;          // 是否正在旋转
@@ -505,10 +507,40 @@ public class Aim {
         };
     }
 
+    // ==================== 实体瞄准点（遮挡感知） ====================
+    /**
+     * 实体瞄准点（含遮挡检测）：
+     *   1. eye 在 box 内：保留原逻辑（找最近退出面）
+     *   2. 快速路径：eye → box 最近点 raycast 没被挡 → 返回它（1 次 raycast）
+     *   3. 被挡：6 面 × 16×16 采样（与方块 findAimPoint 同款），找可达采样点里距离最近的
+     *   4. 全部被挡：fallback 到 box 最近点（无遮挡可选时仍尝试瞄准）
+     * 结果 per-tick 缓存 —— processTracking 在 Render3DEvent（每帧）跑，
+     * 同 tick 内多次调用共享结果，避免 1536 次/帧 的 raycast 风暴。
+     */
     private static Vec3d getEntityAimPoint(Entity entity) {
+        ensureEntityAimPointCacheFresh();
+        Vec3d cached = entityAimPointCache.get(entity);
+        if (cached != null) return cached;
+
+        Vec3d result = computeEntityAimPoint(entity);
+        entityAimPointCache.put(entity, result);
+        return result;
+    }
+
+    private static void ensureEntityAimPointCacheFresh() {
+        if (mc.player == null) return;
+        int tick = mc.player.age;
+        if (tick != entityAimPointCacheTick) {
+            entityAimPointCache.clear();
+            entityAimPointCacheTick = tick;
+        }
+    }
+
+    private static Vec3d computeEntityAimPoint(Entity entity) {
         Vec3d eye = mc.player.getEyePos();
         Box box = entity.getBoundingBox();
 
+        // ── 1. eye 在 box 内：保留原逻辑 ──
         if (box.contains(eye)) {
             double minDist = Double.MAX_VALUE;
             Vec3d best = null;
@@ -548,12 +580,91 @@ public class Aim {
                 }
             }
             return best != null ? best : entity.getEntityPos();
-        } else {
-            double x = MathHelper.clamp(eye.x, box.minX, box.maxX);
-            double y = MathHelper.clamp(eye.y, box.minY, box.maxY);
-            double z = MathHelper.clamp(eye.z, box.minZ, box.maxZ);
-            return new Vec3d(x, y, z);
         }
+
+        // ── 2. 快速路径：eye → box 最近点，没被挡就直接用 ──
+        double x = MathHelper.clamp(eye.x, box.minX, box.maxX);
+        double y = MathHelper.clamp(eye.y, box.minY, box.maxY);
+        double z = MathHelper.clamp(eye.z, box.minZ, box.maxZ);
+        Vec3d nearest = new Vec3d(x, y, z);
+
+        if (isSampleReachable(eye, nearest, box)) {   // ★ 传 box
+            return nearest;
+        }
+
+        // ── 3. 被遮挡：6 面 × 16×16 采样，找可达点里最近 ──
+        final int points = 16;
+        final double step = 1.0 / (points + 1);
+        Vec3d bestReachable = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (Direction face : Direction.values()) {
+            for (int i = 1; i <= points; i++) {
+                for (int j = 1; j <= points; j++) {
+                    Vec3d sample = getBoxFaceSample(box, face, i * step, j * step);
+                    if (!isSampleReachable(eye, sample, box)) continue;   // ★ 传 box
+
+                    double distSq = eye.squaredDistanceTo(sample);
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
+                        bestReachable = sample;
+                    }
+                }
+            }
+        }
+
+        if (bestReachable != null) return bestReachable;
+
+        // ── 4. 全部被挡：fallback 到最近点 ──
+        return nearest;
+    }
+
+    /** 采样 box 6 个面之一上的一点（u, v ∈ [0,1]） */
+    private static Vec3d getBoxFaceSample(Box box, Direction face, double u, double v) {
+        double dx = box.maxX - box.minX;
+        double dy = box.maxY - box.minY;
+        double dz = box.maxZ - box.minZ;
+        return switch (face) {
+            case UP    -> new Vec3d(box.minX + u * dx, box.maxY,            box.minZ + v * dz);
+            case DOWN  -> new Vec3d(box.minX + u * dx, box.minY,            box.minZ + v * dz);
+            case NORTH -> new Vec3d(box.minX + u * dx, box.minY + v * dy,   box.minZ);
+            case SOUTH -> new Vec3d(box.minX + u * dx, box.minY + v * dy,   box.maxZ);
+            case WEST  -> new Vec3d(box.minX,          box.minY + v * dy,   box.minZ + u * dz);
+            case EAST  -> new Vec3d(box.maxX,          box.minY + v * dy,   box.minZ + u * dz);
+        };
+    }
+
+    /**
+     * 判断从 eye 到 sample 的射线是否被方块遮挡。
+     * ★ 用 ShapeType.OUTLINE 而不是 COLLIDER：
+     *   - COLLIDER 只检测 collision shape，蜘蛛网 / 火把 / 高草 / 火 / 藤蔓等
+     *     noCollision 方块全部被"穿透" —— 视觉上有东西挡着却判可达
+     *   - OUTLINE 是玩家视觉 raycast 的语义（MC 的 getCrosshairTarget 用的就是它）
+     * ★ 命中点在 targetBox 内 → 视为目标自身重叠的方块（例如目标踩在蜘蛛网里），
+     *   不算遮挡。否则 SpiderWeb + Player 重叠时永远 aim 不到。
+     */
+    private static boolean isSampleReachable(Vec3d eye, Vec3d sample, Box targetBox) {
+        if (mc.world == null || mc.player == null) return false;
+
+        Vec3d dir = sample.subtract(eye);
+        double len = dir.length();
+        if (len < 1e-6) return true;
+        Vec3d sampleExt = sample.add(dir.multiply(0.05 / len));
+
+        RaycastContext ctx = new RaycastContext(eye, sampleExt,
+            RaycastContext.ShapeType.OUTLINE,   // ★ COLLIDER → OUTLINE
+            RaycastContext.FluidHandling.NONE,
+            mc.player);
+        BlockHitResult hit = mc.world.raycast(ctx);
+
+        if (hit == null || hit.getType() == HitResult.Type.MISS) return true;
+
+        double hitDistSq = hit.getPos().squaredDistanceTo(eye);
+        double sampleDistSq = sample.squaredDistanceTo(eye);
+        if (hitDistSq >= sampleDistSq) return true;
+
+        // ★ 命中点在目标碰撞箱内 → 目标自身重叠的方块（如踩在蜘蛛网里），不算遮挡
+        return targetBox.contains(hit.getPos());
     }
 
     // ==================== 内部更新 ====================
@@ -580,14 +691,6 @@ public class Aim {
 
     /**
      * 返回过渡：让【实体视角】逐帧收敛到【视觉视角】。
-     * 关键点：
-     *   - 视觉 cameraYaw/cameraPitch 仍然跟随鼠标（玩家视角连续，无跳变）
-     *   - 实体 mc.player.yaw/pitch 逐帧向 cameraYaw 收敛
-     *   - 收敛完成后两者相等，silentActive = false
-     *     → CameraMixin 不再覆盖相机，相机显示 mc.player.yaw（== cameraYaw），视觉零跳变
-     * 修正点（对比旧版本）：
-     *   旧版是「cameraYaw 向 mc.player.yaw 收敛」——方向反了，导致收敛完成后
-     *   相机瞬间跳到 Aim 目标方向，玩家看到视角突变。
      */
     private static void processReturn() {
         if (mc.player == null) {
@@ -610,9 +713,6 @@ public class Aim {
 
         // 3. 收敛判定
         if (Math.abs(yawDiff) < 0.5f && Math.abs(pitchDiff) < 0.5f) {
-            // ★ 连续对齐：getYaw() + yawDiff，而不是直接 cameraYaw
-            //   cameraYaw 和 mc.player.yaw 在数值上可能差 360° 的整数倍，
-            //   直接赋值会造成数值跳变，必须保持连续
             float finalYaw = mc.player.getYaw() + yawDiff;
             float finalPitch = mc.player.getPitch() + pitchDiff;
             mc.player.setYaw(finalYaw);
@@ -627,8 +727,7 @@ public class Aim {
             return;
         }
 
-        // 4. ★ 不 wrap！让 mc.player.yaw 连续推进，跨过 ±180 时保持数值连续
-        //   （比如 -179 → -180.5 → -182 → -184，而不是 -179 → 179.5）
+        // 4. 不 wrap，让 mc.player.yaw 连续推进
         float newYaw = mc.player.getYaw() + yawDiff * speed;
         float newPitch = MathHelper.clamp(mc.player.getPitch() + pitchDiff * speed, -90f, 90f);
 
@@ -720,11 +819,11 @@ public class Aim {
             endSilent();
         }
 
-        // ★ 只在纯 freelook 时捕获鼠标 delta
+        // 只在纯 freelook 时捕获鼠标 delta
         if (silentActive && !returning) {
             float mouseDeltaYaw = MathHelper.wrapDegrees(mc.player.getYaw() - lastAppliedYaw);
             float mouseDeltaPitch = mc.player.getPitch() - lastAppliedPitch;
-            cameraYaw += mouseDeltaYaw;                                  // ← 去掉 wrapDegrees
+            cameraYaw += mouseDeltaYaw;
             cameraPitch = MathHelper.clamp(cameraPitch + mouseDeltaPitch, -90f, 90f);
         }
 

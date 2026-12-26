@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.Aim;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.SurroundUtils;
 import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
@@ -28,17 +29,20 @@ import net.minecraft.util.math.Vec3d;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Scaffold 使用 Aim 转头工具：
- *   - Bridge 模式：玩家脚下 + 移动方向前方（沿路放置）
- *   - Flat 模式：y-1 层全范围搜索，尽可能多放置
- *
- * 潜行保护机制：
- *   - 不再使用 Mixin，而是在功能内通过 mc.options.sneakKey.setPressed() 模拟按键
- *   - 引入 sneakingByModule 标志位，确保回到方块上时正确释放按键，绝不卡键。
+ *   - Bridge 模式：严格只放「移动方向前方 1 格 + 脚下」。都放不了就不放 —— 不造平台。
+ *   - Flat 模式：y-1 层全范围搜索，距离优先（按 eye 距离升序）。
+ * 行为冲突保护（与 SelfSurround 同款）：
+ *   - isBreakingBlock / attackKey / isUsingItem / useKey（onlyOnClick 除外）
+ *   - 物理按键实时检测，动作停止的下一 tick 立即可放
+ * 性能：per-tick 缓存 isPlaceable / findPlacementHit，同 tick 内不重算
  */
+@SuppressWarnings({"unused", "BooleanMethodIsAlwaysInverted"})
 public class Scaffold extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgRender = settings.createGroup("Render");
@@ -67,16 +71,16 @@ public class Scaffold extends Module {
     );
     private final Setting<Double> turnSpeed = sgGeneral.add(new DoubleSetting.Builder()
         .name("turn-speed").description("Aim turn speed.")
-        .defaultValue(0.5).min(0.01).max(1.0).sliderRange(0.01, 1.0).build()
+        .defaultValue(0.3).min(0.01).max(1.0).sliderRange(0.01, 1.0).build()
     );
     private final Setting<Integer> placeDelay = sgGeneral.add(new IntSetting.Builder()
         .name("place-delay").description("Delay between placements (ticks).")
-        .defaultValue(1).min(0).sliderMax(10).build()
+        .defaultValue(0).min(0).sliderMax(10).build()
     );
     private final Setting<Boolean> ignoreWalls = sgGeneral.add(new BoolSetting.Builder()
         .name("ignore-walls")
         .description("Bypass wall obstruction (real through-wall placement).")
-        .defaultValue(false).build()
+        .defaultValue(true).build()
     );
 
     // ==================== 杂项 ====================
@@ -118,8 +122,13 @@ public class Scaffold extends Module {
     private boolean needSwapBack = false;
     private int delayTimer = 0;
 
-    // 用于追踪是否是模块按下了潜行键
+    /** 用于追踪是否是模块按下了潜行键 */
     private boolean sneakingByModule = false;
+
+    // ==================== per-tick 缓存 ====================
+    private final Map<BlockPos, Boolean> isPlaceableCache = new HashMap<>();
+    private final Map<BlockPos, BlockHitResult> hitCache = new HashMap<>();
+    private int cacheTick = -1;
 
     public Scaffold() {
         super(Categories.Movement, "scaffold", "Places blocks under you using Aim.");
@@ -137,7 +146,6 @@ public class Scaffold extends Module {
     public void onDeactivate() {
         swapBackNow();
         Aim.stopLooking();
-        // 关闭模块时，如果按键是模块按下的，强制释放
         if (sneakingByModule && mc.options != null) {
             mc.options.sneakKey.setPressed(false);
             sneakingByModule = false;
@@ -153,6 +161,10 @@ public class Scaffold extends Module {
         prevSlot = -1;
         needSwapBack = false;
         delayTimer = 0;
+
+        isPlaceableCache.clear();
+        hitCache.clear();
+        cacheTick = -1;
     }
 
     private void swapBackNow() {
@@ -171,17 +183,53 @@ public class Scaffold extends Module {
         if (cur != slot) mc.player.getInventory().setSelectedSlot(slot);
     }
 
+    // ==================== 缓存管理 ====================
+    private void ensureCacheFresh() {
+        if (mc.player == null) return;
+        int tick = mc.player.age;
+        if (tick != cacheTick) {
+            isPlaceableCache.clear();
+            hitCache.clear();
+            cacheTick = tick;
+        }
+    }
+
+    /**
+     * 返回 true 表示 pos 可以放置（isPlaceable 语义）。
+     * 缓存里存的是 isPlaceable 的原始结果，第一次和后续返回保持一致。
+     */
+    private boolean isPlaceableCached(BlockPos pos) {
+        ensureCacheFresh();
+        Boolean cached = isPlaceableCache.get(pos);
+        if (cached != null) return cached;
+        boolean result = isPlaceable(pos);
+        isPlaceableCache.put(pos, result);
+        return result;
+    }
+
+    private BlockHitResult findPlacementHitCached(BlockPos pos) {
+        ensureCacheFresh();
+        if (hitCache.containsKey(pos)) return hitCache.get(pos);
+        BlockHitResult hit = Aim.findPlacementHit(pos, interactRange.get(), ignoreWalls.get());
+        hitCache.put(pos, hit);
+        return hit;
+    }
+
     // ==================== Tick.Pre ====================
     @EventHandler
     private void onTickPre(TickEvent.Pre event) {
         if (mc.player == null || mc.world == null) return;
 
-        // ★ 在处理其他逻辑前，先应用潜行边缘保护
+        // 行为冲突保护
+        if (mc.interactionManager != null && mc.interactionManager.isBreakingBlock()) return;
+        if (mc.options.attackKey.isPressed()) return;
+        if (mc.player.isUsingItem()) return;
+        if (mc.options.useKey.isPressed() && !onlyOnClick.get()) return;
+
         applySneakProtection();
 
         if (delayTimer > 0) { delayTimer--; return; }
 
-        // onlyOnClick：非放置阶段松开右键则中断当前任务
         if (onlyOnClick.get() && !mc.options.useKey.isPressed()) {
             if (stage == Stage.ROTATING) {
                 Aim.stopLooking();
@@ -213,12 +261,6 @@ public class Scaffold extends Module {
     }
 
     // ==================== 潜行保护逻辑 ====================
-
-    /**
-     * 动态管理潜行按键。
-     * 如果玩家自身按下了潜行键，则完全交由玩家控制；
-     * 如果玩家未按潜行键，且处于 Bridge 模式并位于方块边缘，则由模块自动按下潜行键。
-     */
     private void applySneakProtection() {
         if (mc.options == null || mc.player == null) return;
 
@@ -226,26 +268,18 @@ public class Scaffold extends Module {
         boolean onEdge = isOnEdge();
 
         if (isFlatMode && onEdge) {
-            // 模块需要按下潜行键，且玩家没有自己按
             if (!sneakingByModule) {
                 mc.options.sneakKey.setPressed(true);
                 sneakingByModule = true;
             }
         } else {
-            // 不需要潜行，或者玩家自己在按潜行键
             if (sneakingByModule) {
-                // 只有当按键确实是模块按下的时，才由模块释放
-                // 这样可以避免释放玩家自己按下的按键
                 mc.options.sneakKey.setPressed(false);
                 sneakingByModule = false;
             }
         }
     }
 
-    /**
-     * Bridge 模式下，碰撞箱底部 4 角有任何角下方是空气 → 返回 true
-     * → 触发 setPressed(true) → MC 的"潜行阻止走出边缘"逻辑生效 → 玩家停在边缘等 Scaffold 放前方方块。
-     */
     private boolean isOnEdge() {
         if (mc.player == null || mc.world == null) return false;
 
@@ -275,79 +309,49 @@ public class Scaffold extends Module {
             return;
         }
 
-        List<BlockPos> candidates = getCandidates();
+        // 候选来源：
+        //   Bridge = 严格只有「前方 1 格 + 脚下」（不再 fallback 到 flat，避免造平台）
+        //   Flat   = getFlatCandidates 按距离升序
+        List<BlockPos> candidates = mode.get() == Mode.Bridge
+            ? getBridgeCandidates()
+            : getFlatCandidates();
 
-        BlockPos bestPos = null;
-        BlockHitResult bestHit = null;
-        float bestAngle = Float.MAX_VALUE;
-
-        // ★ 遍历所有候选，对每个候选的最近支撑面命中点计算转头角度，选最小
         for (BlockPos pos : candidates) {
-            if (!isPlaceable(pos)) continue;
-            BlockHitResult hit = Aim.findPlacementHit(pos, interactRange.get(), ignoreWalls.get());
+            if (!isPlaceableCached(pos)) continue;
+            BlockHitResult hit = findPlacementHitCached(pos);
             if (hit == null) continue;
 
-            float angle = aimAngleFromCurrent(hit);
-            if (angle < bestAngle) {
-                bestAngle = angle;
-                bestPos = pos;
-                bestHit = hit;
-            }
-        }
-
-        if (bestPos == null) {
-            Aim.stopLooking();
+            targetPos = pos;
+            targetHit = hit;
+            targetSlot = block.slot();
+            Aim.lookAt(hit.getPos(), turnSpeed.get().floatValue());
+            stage = Stage.ROTATING;
             return;
         }
 
-        targetPos = bestPos;
-        targetHit = bestHit;
-        targetSlot = block.slot();
-
-        Aim.lookAt(bestHit.getPos(), turnSpeed.get().floatValue());
-        stage = Stage.ROTATING;
-    }
-
-    /** 从当前视角到指定 hit 点的角度差（欧氏，度数） */
-    private float aimAngleFromCurrent(BlockHitResult hit) {
-        if (mc.player == null) return Float.MAX_VALUE;
-        Vec3d eye = mc.player.getEyePos();
-        Vec3d target = hit.getPos();
-        Vec3d dir = target.subtract(eye);
-        if (dir.lengthSquared() < 1e-6) return Float.MAX_VALUE;
-        dir = dir.normalize();
-
-        double horiz = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
-        float targetYaw = (float) Math.toDegrees(Math.atan2(-dir.x, dir.z));
-        float targetPitch = (float) -Math.toDegrees(Math.atan2(dir.y, horiz));
-
-        float yawDiff = Math.abs(MathHelper.wrapDegrees(targetYaw - mc.player.getYaw()));
-        float pitchDiff = Math.abs(targetPitch - mc.player.getPitch());
-
-        return (float) Math.sqrt(yawDiff * yawDiff + pitchDiff * pitchDiff);
+        // 没有任何可放的位置 → 停下（Bridge 就是不放，不造平台）
+        Aim.stopLooking();
     }
 
     private void handleRotating() {
         if (targetPos == null || targetHit == null) { stage = Stage.SCANNING; return; }
+        if (!isPlaceableCached(targetPos)) { stage = Stage.SCANNING; return; }
 
-        // 只检查目标方块是否仍然可放置；不重算 findPlacementHit（避免转头方向漂移）
-        if (!isPlaceable(targetPos)) { stage = Stage.SCANNING; return; }
-
-        // 转头完成判定
-        boolean aimed = Aim.isLookingAtSupport(targetHit.getBlockPos(), targetHit.getSide(),
-            interactRange.get(), ignoreWalls.get())
-            || isAimedAt(targetHit.getPos(), 3f);
+        boolean aimed = isAimedAt(targetHit.getPos())
+            || Aim.isLookingAtSupport(targetHit.getBlockPos(), targetHit.getSide(),
+            interactRange.get(), ignoreWalls.get());
         if (aimed) {
-            stage = Stage.PLACING;
+            handlePlacing();
             return;
         }
 
-        // 每 tick 重算追踪点（防玩家移动偏移，但目标方块不变 → 转头方向稳定）
         Aim.lookAt(targetHit.getPos(), turnSpeed.get().floatValue());
     }
 
     private void handlePlacing() {
+        if (mc.player == null) return;
         if (targetPos == null || targetHit == null) { stage = Stage.SCANNING; return; }
+        if (!isPlaceableCached(targetPos)) { stage = Stage.SCANNING; return; }
 
         FindItemResult block = findBlock();
         if (!block.found()) { stage = Stage.SCANNING; return; }
@@ -356,7 +360,6 @@ public class Scaffold extends Module {
         switchTo(targetSlot);
 
         if (mc.interactionManager != null) {
-            // ★ 传 targetHit 给 interactBlock，不用 meteor$rightClick
             mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, targetHit);
             mc.player.swingHand(Hand.MAIN_HAND);
         }
@@ -371,20 +374,17 @@ public class Scaffold extends Module {
 
     // ==================== 候选位置生成 ====================
 
-    private List<BlockPos> getCandidates() {
-        return mode.get() == Mode.Bridge ? getBridgeCandidates() : getFlatCandidates();
-    }
-
     /**
-     * Bridge 候选：优先移动方向前方 1 格，其次当前脚下。
-     * 去掉前方 2 格（玩家可能走不到，转头方向也可能不自然）。
+     * Bridge 候选：移动方向前方 1 格（有速度时）+ 当前脚下。
+     * 严格只有这两个，不 fallback —— 放不了就不放。
      */
     private List<BlockPos> getBridgeCandidates() {
+        if (mc.player == null) return new ArrayList<>();
         List<BlockPos> list = new ArrayList<>();
         BlockPos pp = mc.player.getBlockPos();
         int y = pp.getY() - 1;
 
-        // 移动方向前方 1 格（移动时优先）
+        // 移动方向前方 1 格（沿路放置）
         Vec3d vel = mc.player.getVelocity();
         double vx = vel.x, vz = vel.z;
         double len = Math.sqrt(vx * vx + vz * vz);
@@ -398,16 +398,17 @@ public class Scaffold extends Module {
             }
         }
 
-        // 当前脚下
+        // 当前脚下（作为 fallback）
         list.add(new BlockPos(pp.getX(), y, pp.getZ()));
 
         return list;
     }
 
     /**
-     * Flat 模式：y-1 层所有可触及位置，按玩家到目标距离排序。
+     * Flat 模式：y-1 层所有可触及位置，按 eye 到目标中心的距离升序排序。
      */
     private List<BlockPos> getFlatCandidates() {
+        if (mc.player == null) return new ArrayList<>();
         List<BlockPos> list = new ArrayList<>();
         BlockPos pp = mc.player.getBlockPos();
         int y = pp.getY() - 1;
@@ -431,11 +432,13 @@ public class Scaffold extends Module {
 
     private boolean isPlaceable(BlockPos pos) {
         if (mc.world == null || mc.player == null) return false;
+
+        // ★ 新增：AABB 最近点距离检查（避免超距方块进入昂贵的 findPlacementHit）
+        if (SurroundUtils.isWithinReach(mc.player.getEyePos(), pos, interactRange.get())) return false;
+
         if (!mc.world.getBlockState(pos).isReplaceable()) return false;
         Box box = new Box(pos);
-        if (!mc.world.getOtherEntities(mc.player, box).isEmpty()) return false;
-        // 距离检查交给 Aim.findPlacementHit 内部（eye 到支撑面采样点）
-        return true;
+        return mc.world.getOtherEntities(mc.player, box).isEmpty();
     }
 
     private FindItemResult findBlock() {
@@ -446,24 +449,23 @@ public class Scaffold extends Module {
         if (!(itemStack.getItem() instanceof BlockItem)) return false;
         Block block = ((BlockItem) itemStack.getItem()).getBlock();
         if (blocksFilter.get() == ListMode.Blacklist && blocks.get().contains(block)) return false;
-        if (blocksFilter.get() == ListMode.Whitelist && !blocks.get().contains(block)) return false;
-        return true;
+        return blocksFilter.get() != ListMode.Whitelist || blocks.get().contains(block);
     }
 
-    private boolean isAimedAt(Vec3d point, float tolerance) {
+    private boolean isAimedAt(Vec3d point) {
         if (mc.player == null) return false;
         Vec3d eye = mc.player.getEyePos();
         Vec3d dir = point.subtract(eye);
         if (dir.lengthSquared() < 1e-6) return false;
         dir = dir.normalize();
 
-        double horiz = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
+        double horizontal = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
         float targetYaw = (float) Math.toDegrees(Math.atan2(-dir.x, dir.z));
-        float targetPitch = (float) -Math.toDegrees(Math.atan2(dir.y, horiz));
+        float targetPitch = (float) -Math.toDegrees(Math.atan2(dir.y, horizontal));
 
         float yawDiff = Math.abs(MathHelper.wrapDegrees(targetYaw - mc.player.getYaw()));
         float pitchDiff = Math.abs(targetPitch - mc.player.getPitch());
-        return yawDiff < tolerance && pitchDiff < tolerance;
+        return yawDiff < (float) 3.0 && pitchDiff < (float) 3.0;
     }
 
     public enum ListMode { Whitelist, Blacklist }
