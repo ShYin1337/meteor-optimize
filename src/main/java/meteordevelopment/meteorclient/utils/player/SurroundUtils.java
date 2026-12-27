@@ -5,10 +5,12 @@
 
 package meteordevelopment.meteorclient.utils.player;
 
+import net.minecraft.entity.AreaEffectCloudEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ExperienceOrbEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
+import net.minecraft.entity.decoration.painting.PaintingEntity;
 import net.minecraft.entity.projectile.ProjectileEntity;
 import net.minecraft.util.math.*;
 
@@ -28,13 +30,20 @@ public final class SurroundUtils {
      * 硬性实体（不能被方块覆盖，会阻挡放置）。
      * 掉落物、经验球、投射物、展示框等可以直接被方块覆盖，不算硬实体。
      */
+    /**
+     * 硬性实体（不能被方块覆盖，会阻挡放置）。
+     * 掉落物、经验球、投射物（箭矢等）、展示框等可以直接被方块覆盖，不算硬实体，
+     * 即这些实体的碰撞箱不参与遮挡判断。
+     */
     public static boolean isHardEntity(Entity entity) {
         return switch (entity) {
             case null -> false;
-            case ItemEntity ignored -> false;
-            case ExperienceOrbEntity ignored -> false;
-            case ProjectileEntity ignored -> false;
-            case ItemFrameEntity ignored -> false;
+            case ItemEntity ignored -> false;          // 掉落物
+            case ExperienceOrbEntity ignored -> false; // 经验球
+            case ProjectileEntity ignored -> false;    // 箭矢 / 投掷物
+            case ItemFrameEntity ignored -> false;     // 展示框
+            case AreaEffectCloudEntity ignored -> false; // 区域效果云（无碰撞箱）
+            case PaintingEntity ignored -> false;      // 画（可与碰撞箱不冲突的方块共享空间）
             default -> true;
         };
     }

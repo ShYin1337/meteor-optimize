@@ -691,11 +691,9 @@ public class SelfSurround extends Module {
         BlockState state = mc.world.getBlockState(pos);
         if (!state.isReplaceable()) return false;
 
-        Box box = new Box(pos);
-        List<Entity> blockingEntities = mc.world.getOtherEntities(mc.player, box, entity ->
-            !(entity instanceof ItemEntity) && !(entity instanceof ExperienceOrbEntity)
-        );
-        return blockingEntities.isEmpty();
+        // 统一用 SurroundUtils.isHardEntity 过滤：
+        // 掉落物、经验球、箭矢（投射物）、展示框等可覆盖实体直接忽略，不做遮挡判断
+        return !SurroundUtils.isBlockedByEntity(pos);
     }
 
     // ==================== 朝向判定 ====================
