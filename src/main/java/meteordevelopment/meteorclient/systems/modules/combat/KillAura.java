@@ -89,6 +89,41 @@ public class KillAura extends Module {
         .build()
     );
 
+    private final Setting<Boolean> imitate = sgGeneral.add(new BoolSetting.Builder()
+        .name("imitate")
+        .description("Imitate human-like aim: smooth speed noise, lazy pitch, yaw overshoot.")
+        .defaultValue(false)
+        .visible(() -> rotation.get() == RotationMode.Vanilla)
+        .build()
+    );
+
+    private final Setting<Double> speedJitter = sgGeneral.add(new DoubleSetting.Builder()
+        .name("speed-jitter")
+        .description("Smooth speed jitter ratio (±).")
+        .defaultValue(0.3)
+        .min(0).max(0.5).sliderRange(0, 0.5)
+        .visible(() -> rotation.get() == RotationMode.Vanilla && imitate.get())
+        .build()
+    );
+
+    private final Setting<Double> pitchLazy = sgGeneral.add(new DoubleSetting.Builder()
+        .name("pitch-lazy")
+        .description("Pitch smooth factor (lower = lazier pitch, only applies once yaw is aligned).")
+        .defaultValue(0.1)
+        .min(0.01).max(1.0).sliderRange(0.01, 1.0)
+        .visible(() -> rotation.get() == RotationMode.Vanilla && imitate.get())
+        .build()
+    );
+
+    private final Setting<Double> yawOvershoot = sgGeneral.add(new DoubleSetting.Builder()
+        .name("yaw-overshoot")
+        .description("Yaw overshoot degree when approaching target.")
+        .defaultValue(3.0)
+        .min(0).max(10).sliderRange(0, 10)
+        .visible(() -> rotation.get() == RotationMode.Vanilla && imitate.get())
+        .build()
+    );
+
     private final Setting<Boolean> autoSwitch = sgGeneral.add(new BoolSetting.Builder()
         .name("auto-switch")
         .description("Switches to a suitable weapon when attacking.")
@@ -271,6 +306,8 @@ public class KillAura extends Module {
     @Override
     public void onDeactivate() {
         Aim.stopLooking();
+        Aim.imitateEnabled = false;
+
         stopAttacking();
         targets.clear();
 
@@ -465,6 +502,12 @@ public class KillAura extends Module {
 
     private void handleAim(Entity target) {
         if (mc.player == null) return;
+
+        Aim.imitateEnabled = imitate.get();
+        Aim.imitateSpeedJitter = speedJitter.get().floatValue();
+        Aim.imitatePitchLazy = pitchLazy.get().floatValue();
+        Aim.imitateYawOvershoot = yawOvershoot.get().floatValue();
+
         switch (rotation.get()) {
             case Vanilla -> {
                 if (onlyOnFall.get() && !(mc.player.fallDistance > 1.5f)) {
