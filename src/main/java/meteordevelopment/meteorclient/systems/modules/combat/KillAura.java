@@ -307,12 +307,17 @@ public class KillAura extends Module {
     public void onDeactivate() {
         Aim.stopLooking();
         Aim.imitateEnabled = false;
+
+        // 确保先恢复被抑制的输入
+        if (suppressingInput) {
+            restoreSuppressedInput();
+        }
+
+        // 然后解除输入锁定
         InputUtils.unlockInput();
 
         stopAttacking();
         targets.clear();
-
-        restoreSuppressedInput();
         pendingAttackTarget = null;
 
         if (mc.options != null) {
@@ -321,6 +326,7 @@ public class KillAura extends Module {
             }
         }
         for (int i = 0; i < 9; i++) hotbarKeyLastState[i] = false;
+
         fallAttackExecuted = false;
         fallAttackShieldDouble = false;
         heldSpearLastTick = false;
@@ -329,6 +335,7 @@ public class KillAura extends Module {
         StealthNotificationHud.clearDebugText(DEBUG_KEY);
         wasDebugOn = false;
     }
+
 
     private boolean isValidTarget(Entity entity) {
         if (mc.player == null || mc.getCameraEntity() == null) return false;

@@ -109,13 +109,10 @@ public class MoveFix {
     @EventHandler
     private static void onTickPost(TickEvent.Post event) {
         if (!active || mc.options == null) return;
-
-        // ★ KillAura 在本 tick 中途接管了（锁定了）→ 不要恢复按键，避免覆盖抑制
         if (InputUtils.isInputLocked()) {
             active = false;
             return;
         }
-
         restoreOriginal();
         active = false;
     }
