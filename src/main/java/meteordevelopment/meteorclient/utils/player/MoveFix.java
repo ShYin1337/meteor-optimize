@@ -20,18 +20,11 @@ import static meteordevelopment.meteorclient.MeteorClient.mc;
  * 原版按键（W/A/S/D）会被服务器按实体朝向解释，导致玩家按 W 时实际走向
  * 实体前方，而非视觉前方。
  *
- * 坐标约定（关键）：
- *   - Minecraft 中 yaw 增大 = 顺时针（俯视图）
- *   - yaw +0°   → 相对当前朝向的"正前"（W）
- *   - yaw +90°  → "正右"（D）
- *   - yaw -90°  → "正左"（A）
- *   - yaw 180°  → "正后"（S）
- *
- * 因此：
- *   - side 定义必须为 D - A（右正左负），与 yaw 增大方向一致
- *   - 量化映射角度 α 对应：
- *       0° → W, +45° → WD, +90° → D, +135° → DS,
- *       180° → S, -135° → AS, -90° → A, -45° → WA
+ * ★ 真实输入 + 输入锁：
+ *   - origW/A/S/D 用 InputUtils.isPhysicallyPressed() 读 GLFW 物理按键，
+ *     避免被其他模块（如 KillAura 的 setPressed(false)）污染。
+ *   - KillAura 抑制输入期间（InputUtils.isInputLocked()）跳过改写，避免覆盖
+ *     KillAura 的抑制状态。
  */
 public class MoveFix {
     private static boolean subscribed = false;
@@ -63,11 +56,15 @@ public class MoveFix {
             active = false;
         }
 
-        // 保存原始按键状态
-        origW = mc.options.forwardKey.isPressed();
-        origA = mc.options.leftKey.isPressed();
-        origS = mc.options.backKey.isPressed();
-        origD = mc.options.rightKey.isPressed();
+        // ★ KillAura 正在抑制输入（空中疾跑攻击的两阶段流程）→ 让 KillAura 接管按键
+        //   否则 MoveFix 的改写会覆盖 KillAura 的 setPressed(false)，导致抑制失效/卡键
+        if (InputUtils.isInputLocked()) return;
+
+        // ★ 读真实物理按键（GLFW 直接查询），不受 setPressed 影响
+        origW = InputUtils.isPhysicallyPressed(mc.options.forwardKey);
+        origA = InputUtils.isPhysicallyPressed(mc.options.leftKey);
+        origS = InputUtils.isPhysicallyPressed(mc.options.backKey);
+        origD = InputUtils.isPhysicallyPressed(mc.options.rightKey);
 
         if (!Aim.isSilentActive()) return;
 
@@ -82,7 +79,6 @@ public class MoveFix {
         mc.options.backKey.setPressed(false);
         mc.options.rightKey.setPressed(false);
 
-        // ★ 修正点 1：side 符号 —— 右为正，与 yaw 增大方向一致
         float fwd  = (origW ? 1 : 0) - (origS ? 1 : 0);
         float side = (origD ? 1 : 0) - (origA ? 1 : 0);
 
@@ -98,22 +94,27 @@ public class MoveFix {
         int quantized = Math.round(fixAngle / 45f);
         quantized = ((quantized % 8) + 8) % 8;
 
-        // ★ 修正点 2：量化映射表 —— 奇数项左右颠倒过来
         switch (quantized) {
-            case 0 -> mc.options.forwardKey.setPressed(true);                                              // W
-            case 1 -> { mc.options.forwardKey.setPressed(true); mc.options.rightKey.setPressed(true); }    // WD
-            case 2 -> mc.options.rightKey.setPressed(true);                                                // D
-            case 3 -> { mc.options.backKey.setPressed(true); mc.options.rightKey.setPressed(true); }       // DS
-            case 4 -> mc.options.backKey.setPressed(true);                                                 // S
-            case 5 -> { mc.options.backKey.setPressed(true); mc.options.leftKey.setPressed(true); }        // AS
-            case 6 -> mc.options.leftKey.setPressed(true);                                                 // A
-            case 7 -> { mc.options.forwardKey.setPressed(true); mc.options.leftKey.setPressed(true); }     // WA
+            case 0 -> mc.options.forwardKey.setPressed(true);
+            case 1 -> { mc.options.forwardKey.setPressed(true); mc.options.rightKey.setPressed(true); }
+            case 2 -> mc.options.rightKey.setPressed(true);
+            case 3 -> { mc.options.backKey.setPressed(true); mc.options.rightKey.setPressed(true); }
+            case 4 -> mc.options.backKey.setPressed(true);
+            case 5 -> { mc.options.backKey.setPressed(true); mc.options.leftKey.setPressed(true); }
+            case 6 -> mc.options.leftKey.setPressed(true);
+            case 7 -> { mc.options.forwardKey.setPressed(true); mc.options.leftKey.setPressed(true); }
         }
     }
 
     @EventHandler
     private static void onTickPost(TickEvent.Post event) {
         if (!active || mc.options == null) return;
+
+        // ★ KillAura 在本 tick 中途接管了（锁定了）→ 不要恢复按键，避免覆盖抑制
+        if (InputUtils.isInputLocked()) {
+            active = false;
+            return;
+        }
 
         restoreOriginal();
         active = false;

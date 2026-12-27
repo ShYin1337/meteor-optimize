@@ -307,6 +307,7 @@ public class KillAura extends Module {
     public void onDeactivate() {
         Aim.stopLooking();
         Aim.imitateEnabled = false;
+        InputUtils.unlockInput();
 
         stopAttacking();
         targets.clear();
@@ -605,8 +606,21 @@ public class KillAura extends Module {
     //
     // 所以：只要玩家在疾跑，无论 fallDistance 多少（包括大下落），都必须
     // 走两阶段流程。原代码的 fallDistance 窗口判断在这里是错误的。
+    // ================================================================
+    // ★ 疾跑攻击两阶段流程（仅开启「更喜欢暴击」且空中疾跑时触发）
+    // ================================================================
+    //
+    // 开启 preferCriticals 时：
+    //   - 疾跑会禁用暴击（原版机制），所以空中疾跑攻击前需要先停疾跑
+    //   - 同时避免服务端对疾跑攻击应用速度 ×0.6 导致的 Simulation 不同步
+    // 关闭 preferCriticals 时：
+    //   - 不需要为了暴击取消疾跑，直接攻击即可
+    // 地面时：
+    //   - 地面本来就没有暴击，且减速会被地面摩擦吸收，不取消疾跑
     private boolean needSprintCancel() {
         if (mc.player == null) return false;
+        if (!preferCriticals.get()) return false;      // ★ 未开启暴击偏好 → 不取消疾跑
+        if (mc.player.isOnGround()) return false;      // ★ 地面 → 不取消疾跑
         return mc.player.isSprinting();
     }
 
@@ -688,25 +702,30 @@ public class KillAura extends Module {
         if (keys.length != suppressedKeyStates.length) return;
 
         for (int i = 0; i < keys.length; i++) {
-            suppressedKeyStates[i] = keys[i].isPressed();
-            if (suppressedKeyStates[i]) keys[i].setPressed(false);
+            // ★ 保存真实物理输入（GLFW），避免被 MoveFix 改过的值污染
+            suppressedKeyStates[i] = InputUtils.isPhysicallyPressed(keys[i]);
+            keys[i].setPressed(false);
         }
         mc.player.setSprinting(false);
         suppressingInput = true;
+        InputUtils.lockInput();   // ★ 通知 MoveFix 不要改按键
     }
 
     private void restoreSuppressedInput() {
-        if (mc.options == null) { suppressingInput = false; return; }
+        if (mc.options == null) {
+            suppressingInput = false;
+            InputUtils.unlockInput();
+            return;
+        }
         KeyBinding[] keys = getMovementKeys();
         if (keys.length == suppressedKeyStates.length) {
             for (int i = 0; i < keys.length; i++) {
-                if (suppressedKeyStates[i]) {
-                    keys[i].setPressed(true);
-                    suppressedKeyStates[i] = false;
-                }
+                keys[i].setPressed(suppressedKeyStates[i]);
+                suppressedKeyStates[i] = false;
             }
         }
         suppressingInput = false;
+        InputUtils.unlockInput();   // ★ 解除锁定
     }
 
     private boolean isHoldingSpear() {
