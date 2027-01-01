@@ -56,11 +56,12 @@ public final class AimPointFinder {
     }
 
     private static Vec3d computeForEntity(Entity entity, boolean ignoreWalls) {
-        Vec3d eye = mc.player.getEyePos();
-        Box box = entity.getBoundingBox();
+        return computeNearestPointOnBox(entity.getBoundingBox(), mc.player.getEyePos(), entity.getEntityPos(), ignoreWalls);
+    }
 
+    private static Vec3d computeNearestPointOnBox(Box box, Vec3d eye, Vec3d fallback, boolean ignoreWalls) {
         if (box.contains(eye)) {
-            return closestFacePoint(box, eye, entity.getEntityPos());
+            return closestFacePoint(box, eye, fallback);
         }
 
         double x = MathHelper.clamp(eye.x, box.minX, box.maxX);
@@ -90,6 +91,16 @@ public final class AimPointFinder {
             }
         }
         return bestReachable; // 完全遮挡时为 null
+    }
+
+    // ==================== 方块瞄准点 ====================
+    /**
+     * 返回距离玩家眼睛最近的方块表面点（给定方块）。
+     * 与 {@link #forEntity} 对称，但目标是单个方块。
+     */
+    public static Vec3d forBlock(BlockPos pos, boolean ignoreWalls) {
+        if (pos == null || mc.player == null || mc.world == null) return null;
+        return computeNearestPointOnBox(new Box(pos), mc.player.getEyePos(), pos.toCenterPos(), ignoreWalls);
     }
 
     private static Vec3d closestFacePoint(Box box, Vec3d eye, Vec3d fallback) {

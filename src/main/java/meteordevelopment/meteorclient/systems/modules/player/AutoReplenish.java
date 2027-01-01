@@ -11,7 +11,7 @@ import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.combat.AutoTotem;
-import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.InvSwap;
 import meteordevelopment.meteorclient.utils.player.SlotUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.item.Item;
@@ -77,8 +77,8 @@ public class AutoReplenish extends Module {
     );
 
     /**
-     * Represents the items the player had last tick. Indices 0-8 represent the
-     * hotbar from left to right, index 9 represents the player's offhand
+     * 上一次 tick 中的物品快照。
+     * 索引 0-8 对应快捷栏从左到右，索引 9 对应副手。
      */
     private final ItemStack[] items = new ItemStack[10];
     private boolean prevHadOpenScreen;
@@ -131,34 +131,59 @@ public class AutoReplenish extends Module {
         items[slot] = stack.copy();
 
         if (slot == 9) slot = SlotUtils.OFFHAND;
-        
+
         if (excludedItems.get().contains(stack.getItem())) return;
         if (excludedItems.get().contains(prevStack.getItem())) return;
 
         int fromSlot = -1;
 
-        // If there are still items left in the stack, but it just crossed the threshold
+        // 堆叠物品：刚刚跌到阈值以下
         if (stack.isStackable() && !stack.isEmpty() && stack.getCount() <= minCount.get()) {
             fromSlot = findItem(stack, slot, minCount.get() - stack.getCount() + 1, true);
         }
 
-        // If the stack just went from above the threshold to empty in a single tick
-        // this can happen if the threshold is set low enough while using modules that
-        // place many blocks per tick, like surround or holefiller
+        // 堆叠物品：从阈值以上直接跌到空
         if (prevStack.isStackable() && stack.isEmpty() && !prevStack.isEmpty()) {
             fromSlot = findItem(prevStack, slot, minCount.get() - stack.getCount() + 1, false);
         }
 
-        // Unstackable items
+        // 不可堆叠物品
         if (unstackable.get() && !prevStack.isStackable() && stack.isEmpty() && !prevStack.isEmpty()) {
             fromSlot = findItem(prevStack, slot, 1, false);
         }
 
-        // eliminate occasional loops when moving items from hotbar to itself
+        // 防止 self-loop（从主手/副手取物品）
         if (fromSlot == mc.player.getInventory().getSelectedSlot() || fromSlot == SlotUtils.OFFHAND) return;
-        if (fromSlot < 9 && fromSlot < slot && slot != mc.player.getInventory().getSelectedSlot() && slot != SlotUtils.OFFHAND) return;
+        // 防止 hotbar 之间的低索引 → 高索引 自循环（非主手槽）
+        if (fromSlot < 9 && fromSlot < slot
+            && slot != mc.player.getInventory().getSelectedSlot()
+            && slot != SlotUtils.OFFHAND) return;
 
-        InvUtils.move().from(fromSlot).to(slot);
+        swapTo(fromSlot, slot);
+    }
+
+    /**
+     * 使用 InvSwap 接口执行物品交换。
+     *
+     * @param fromInventoryIndex 来源：PlayerInventory 索引 (0~8 hotbar, 9~35 main)
+     * @param targetSlot         目标：0~8 表示快捷栏索引；45 表示副手
+     */
+    private void swapTo(int fromInventoryIndex, int targetSlot) {
+        if (fromInventoryIndex < 0 || fromInventoryIndex > 35) return;
+
+        if (targetSlot == SlotUtils.OFFHAND) {
+            if (fromInventoryIndex < 9) {
+                InvSwap.swapHotbarOffhand(fromInventoryIndex);
+            } else {
+                InvSwap.swapMainOffhand(fromInventoryIndex - 9);
+            }
+        } else {
+            if (fromInventoryIndex < 9) {
+                InvSwap.swapHotbar(fromInventoryIndex, targetSlot);
+            } else {
+                InvSwap.swapHotbarMain(targetSlot, fromInventoryIndex - 9);
+            }
+        }
     }
 
     private int findItem(ItemStack lookForStack, int excludedSlot, int goodEnoughCount, boolean mustCombine) {

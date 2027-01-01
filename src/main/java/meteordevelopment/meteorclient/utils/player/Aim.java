@@ -81,6 +81,9 @@ public class Aim {
     private static float lastAppliedYaw, lastAppliedPitch;
     private static boolean returning = false;
 
+    // 是否强制静默（忽略 Config.silentAim），由 lookAtSilent / lookAtBlock(forceSilent) 设置
+    private static boolean forceSilent = false;
+
     private Aim() {}
 
     @PreInit
@@ -189,6 +192,8 @@ public class Aim {
     public static void lookAt(Entity entity, float smoothFactor) {
         if (entity == null || mc.player == null) return;
 
+        forceSilent = false;
+
         boolean hadTarget = (trackingEntity != null || trackingPos != null);
         boolean sameEntity = (trackingEntity == entity);
 
@@ -205,10 +210,22 @@ public class Aim {
     }
 
     public static void lookAt(Vec3d pos, float smoothFactor) {
+        lookAt(pos, smoothFactor, false);
+    }
+
+    /** 强制静默转头（忽略 Config.silentAim）。 */
+    public static void lookAtSilent(Vec3d pos, float smoothFactor) {
+        lookAt(pos, smoothFactor, true);
+    }
+
+    private static void lookAt(Vec3d pos, float smoothFactor, boolean forceSilent) {
         if (pos == null || mc.player == null) {
             stopLooking();
             return;
         }
+
+        Aim.forceSilent = forceSilent;
+
         boolean hadTarget = (trackingEntity != null || trackingPos != null);
         trackingEntity = null;
         trackingPos = pos;
@@ -217,7 +234,7 @@ public class Aim {
         if (!hadTarget) {
             trackingCurrentYaw = mc.player.getYaw();
             trackingCurrentPitch = mc.player.getPitch();
-            if (isSilentEnabled()) beginSilent();
+            if (forceSilent || isSilentEnabled()) beginSilent();
         }
     }
 
@@ -231,10 +248,46 @@ public class Aim {
         lookAt(getFaceCenter(pos, face), smoothFactor);
     }
 
+    /**
+     * 看向距离自己最近的方块表面点（静默转头由 Config.silentAim 控制）。
+     * 找不到可达点时返回 null。
+     */
+    public static Vec3d lookAtBlock(BlockPos pos, float smoothFactor) {
+        return lookAtBlock(pos, smoothFactor, false);
+    }
+
+    /**
+     * 看向距离自己最近的方块表面点，forceSilent 为 true 时强制静默转头。
+     * 找不到可达点时返回 null。
+     */
+    public static Vec3d lookAtBlock(BlockPos pos, float smoothFactor, boolean forceSilent) {
+        if (pos == null || mc.player == null) return null;
+
+        Vec3d point = AimPointFinder.forBlock(pos, ignoreWalls);
+        if (point == null) return null;
+
+        lookAt(point, smoothFactor, forceSilent);
+        return point;
+    }
+
+    /**
+     * 当前服务器朝向是否已对准目标点（toleranceDeg 度内）。
+     */
+    public static boolean isAimedAt(Vec3d target, float toleranceDeg) {
+        if (target == null || mc.player == null) return false;
+
+        float targetYaw = (float) Rotations.getYaw(target);
+        float targetPitch = (float) Rotations.getPitch(target);
+
+        return Math.abs(MathHelper.wrapDegrees(serverYaw - targetYaw)) <= toleranceDeg
+            && Math.abs(serverPitch - targetPitch) <= toleranceDeg;
+    }
+
     public static void stopLooking() {
         trackingEntity = null;
         trackingPos = null;
         imitateOvershootDone = false;
+        forceSilent = false;
         endSilent();
     }
 
@@ -508,7 +561,7 @@ public class Aim {
 
     private static void applyRotation(float yaw, float pitch) {
         if (mc.player == null) return;
-        if (silentActive && !isSilentEnabled()) endSilent();
+        if (silentActive && !isSilentEnabled() && !forceSilent) endSilent();
 
         if (silentActive && !returning) {
             float mouseDeltaYaw = MathHelper.wrapDegrees(mc.player.getYaw() - lastAppliedYaw);
